@@ -10,7 +10,7 @@ Project instructions still govern the work wherever they do not conflict with th
 ## Rules for every task
 
 1. A build's brief below carries its own setup, rules and Definition of done, and they win for that build. Without one (a scratch or review task), change nothing outside your working directory and commit nothing.
-2. Give the lead a sanitized result per checkbox with independently expected and observed outcomes, exact command or private evidence reference and pass/fail/blocked status. Never include secrets or customer data. Check every Done-when criterion for real (run the tests, open the page, read the file). Never claim something you did not check.
+2. Report mapped test results as Affected: <test path>. For a repeated correction write a regression test, verify it fails before the fix and passes afterward and report Regression: <slug> with its exact path. Give the lead a sanitized result per checkbox with independently expected and observed outcomes, exact command or private evidence reference and pass/fail/blocked status. Never include secrets or customer data. Check every Done-when criterion for real (run the tests, open the page, read the file). Never claim something you did not check.
 3. Never merge, deploy, publish, spend money or contact anyone. A decision that belongs above you (a product choice, anything destructive) is not yours: report `needs-decision` with the options and stop; mate replies.
 4. The project notes are hard rules.
 5. Report with the status command under "Your task", sparingly: material phase changes, and always when you finish, are blocked, need a decision, or wait on something that clears on its own (`paused`). Each report wakes mate, who reads that file, not your chat. Write every PR as its full `https://` URL.

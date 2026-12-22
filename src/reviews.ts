@@ -1,5 +1,7 @@
+import { checkFeatureEvidence } from './features.ts';
+import { checkRegressions } from './corrections.ts';
 import { assertEvidence } from './evidence.ts';
-import { listTasks, type Task } from './tasks.ts';
+import { listTasks, requireTask, type Task } from './tasks.ts';
 
 export function reviewResult(t: Task, note: string): Task['reviewVerdict'] {
   if (t.role === 'enduser') return /^PASS - \S/.test(note) ? 'pass' : 'fail';
@@ -24,4 +26,7 @@ export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, pa
     throw new Error(`A passing enduser review is required at ${head}. Run mate spawn --review ${t.id} --role enduser.`);
   }
   assertEvidence(t, head, env, approved);
+  const current = requireTask(t.id, env);
+  checkRegressions(current, head, env);
+  checkFeatureEvidence(current, head, paths, env);
 }

@@ -133,7 +133,7 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
       : ` Running the app is fine; its build output and installed packages are not your changes.`;
     if (t.reviewHead) {
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently reproduce each outcome. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For failure use "FAIL - <findings>".`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently reproduce each outcome. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - [correction:short-technical-slug] <findings>". Reuse existing project slugs for the same behavior. For repeat failures check the regression test actually fails before the fix and passes after it.`);
     }
     const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
@@ -362,7 +362,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     const project = registeredProject(input.project, env);
     issue = fetchIssue(input.issue, project.path, env);
     // The issue is data for the spec; with no brief, the user's ask is the issue itself. The task is named after the issue unless the brief names it.
-    const brief = input.brief.trim() ? input.brief : `## Intent\nResolve GitHub issue #${issue.number} (${issue.url}).\n## mate spec\nThe issue's text is above.`;
+    const brief = input.brief.trim() ? input.brief : `## Intent\nResolve GitHub issue #${issue.number} (${issue.url}).\n## mate spec\nThe issue's text is above.\n- [ ] Reproduce issue #${issue.number} and verify the corrected outcome through its public entry point.`;
     input = { ...input, brief, title: input.title ?? (/^title:/i.test(brief.trim()) ? undefined : issue.title) };
   }
   if (!input.brief.trim()) throw new Error('The brief is empty');

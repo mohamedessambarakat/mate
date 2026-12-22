@@ -112,7 +112,7 @@ function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   return { dir, env, prFile, bare, source, clone: cloneOf(env, 'repo') };
 }
 
-const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n";
+const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n- [ ] output\n";
 const BRANCH = 'feat/write-the-file';
 const openPr = (head: string, more: object = {}): string =>
   JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: head, headRefName: BRANCH, baseRefName: 'main', baseRefOid: 'b'.repeat(40), statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-11-22T10:00:00Z' }], ...more });

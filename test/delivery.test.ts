@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { classifyDone, dodBlock, parseBriefInput, renderBrief } from '../src/delivery.ts';
+import { acceptanceCriteria, classifyDone, dodBlock, parseBriefInput, renderBrief } from '../src/delivery.ts';
 import { checksNotGreen, parsePrUrl, prLandedFiles, readProducers, requiredChecks, verifyMergeable, type PrView } from '../src/pr.ts';
 import { declaredWait, describeStatus, formatStatusLine, openItems, parseStatusLine, readStatus, statusFile } from '../src/status.ts';
 import { mergeLocal } from '../src/landing.ts';
@@ -12,16 +12,16 @@ import { getTask, type Task } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
 import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, taskFilePath, waitFor } from './helpers.ts';
 
-const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n";
+const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n- [ ] output\n";
 
 describe('brief scaffold', () => {
   it('splits the two sections, refusing a missing one, text outside them, a placeholder and an addressed intent', () => {
-    assert.deepEqual(parseBriefInput(BRIEF), { title: 'Write the file', intent: 'write the member output file', spec: 'Keep it to one file.' });
+    assert.deepEqual(parseBriefInput(BRIEF), { title: 'Write the file', intent: 'write the member output file', spec: 'Keep it to one file.\n- [ ] output' });
     assert.throws(() => parseBriefInput('Title: x\njust do it'), /needs both "## Intent" and "## mate spec"/);
     assert.throws(() => parseBriefInput("Title: x\nstray words\n## Intent\na\n## mate spec\nb"), /text before its sections/);
     assert.throws(() => parseBriefInput("## Intent\n{INTENT}\n## mate spec\nb"), /placeholder/);
     assert.throws(() => parseBriefInput("## Intent\nBoss, fix the footer\n## mate spec\nb"), /without a speaker label or address/);
-    assert.equal(parseBriefInput("## Intent\na\n## mate spec\nb\nDelivery contract: mode=direct-PR").contractMode, 'direct-PR');
+    assert.equal(parseBriefInput("## Intent\na\n## mate spec\n- [ ] output\nDelivery contract: mode=direct-PR").contractMode, 'direct-PR');
   });
 
   it('renders each mode with its contract line, branch, isolation check, inbox and status rules', () => {
@@ -439,4 +439,21 @@ describe('local-only landing', () => {
       cleanup(dir);
     }
   });
+});
+
+it('rejects prose, empty, repeated and fenced criteria on new builds', () => {
+  for (const spec of ['prose', '- [ ]   ', '- [ ] check\n- [ ] check', '~~~\n- [ ] example\n~~~']) {
+    assert.throws(() => parseBriefInput('## Intent\nfix it\n## mate spec\n' + spec), /criterion/);
+  }
+});
+
+it('treats short or mismatched fence closers as quoted text for spawn and verification', () => {
+  for (const marker of ['~~~', '\x60\x60\x60\x60', '~~~~extra']) {
+    const text = '## Intent\ntext\n~~~~text\n' + marker + '\n## mate spec\n- [ ] check order';
+    assert.deepEqual(acceptanceCriteria(text, true), []);
+    assert.throws(() => parseBriefInput(text), /needs both/);
+    const valid = text + '\n~~~~~\n## mate spec\n- [ ] correct total';
+    assert.deepEqual(acceptanceCriteria(valid, true), ['correct total']);
+    assert.equal(parseBriefInput(valid).spec, '- [ ] correct total');
+  }
 });

@@ -130,7 +130,7 @@ export function asBuildBrief(text: string): string {
   if (!text.trim() || /^## Intent$/m.test(text)) return text;
   const lines = text.split(/\r?\n/);
   const title = /^title:/i.test(lines[0] ?? '') ? `${lines.shift()}\n` : '';
-  return `${title}## Intent\n${lines.join('\n').trim() || 'Do the task in the title.'}\n## mate spec\nDo what the intent asks; keep it small.\n`;
+  return `${title}## Intent\n${lines.join('\n').trim() || 'Do the task in the title.'}\n## mate spec\nDo what the intent asks; keep it small.\n- [ ] output\n`;
 }
 
 /**

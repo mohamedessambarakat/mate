@@ -1,3 +1,4 @@
+import { correctionKey } from './corrections.ts';
 import { riskyRefusal } from './risky.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -88,7 +89,8 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
     const parent = requireTask(t.reviewOf, env);
     const checkout = t.leased ? { ...t, prHead: parent.prHead } : parent;
     if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
-    return { reviewVerdict: reviewResult(t, note) };
+    const key = note.startsWith('FAIL - ') && correctionKey(note);
+    return { reviewVerdict: reviewResult(t, note), ...(key ? { corrections: [...new Set([...(t.corrections ?? []), key])] } : {}) };
   }
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
   const claim = classifyDone(t.mode, note);

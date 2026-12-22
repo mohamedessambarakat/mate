@@ -274,7 +274,7 @@ describe('spawn and the queue lock', () => {
       const lock = lockPath('queue', env);
       mkdirSync(join(lock, '..'), { recursive: true });
       writeFileSync(lock, `${process.pid} held-by-the-test`);
-      const run = spawnAsync(env, ['--project', 'repo', '--type', 'fix'], "Title: Late\n## Intent\nLate.\n## mate spec\nSmall.\n");
+      const run = spawnAsync(env, ['--project', 'repo', '--type', 'fix'], "Title: Late\n## Intent\nLate.\n## mate spec\nSmall.\n- [ ] output\n");
       await new Promise((r) => setTimeout(r, 2500));
       // What `mate remove repo` does under the lock the spawn is waiting for.
       saveProjects([], env);
@@ -294,7 +294,7 @@ describe('spawn and the queue lock', () => {
     try {
       project(dir, env);
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '3000' };
-      const brief = "Title: Same words\n## Intent\nSame.\n## mate spec\nSmall.\n";
+      const brief = "Title: Same words\n## Intent\nSame.\n## mate spec\nSmall.\n- [ ] output\n";
       const first = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
       const log = join(dir, 'treehouse.log');
       for (let i = 0; i < 200 && !(existsSync(log) && /"get","--lease"/.test(readFileSync(log, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 50));
@@ -312,7 +312,7 @@ describe('spawn and the queue lock', () => {
     try {
       project(dir, env);
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '4000' };
-      const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Intent\nSlow.\n## mate spec\nSmall.\n");
+      const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Intent\nSlow.\n## mate spec\nSmall.\n- [ ] output\n");
       const log = join(dir, 'treehouse.log');
       for (let i = 0; i < 200 && !(existsSync(log) && /"get","--lease"/.test(readFileSync(log, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 50));
       assert.match(readFileSync(log, 'utf8'), /"get","--lease"/, 'the spawn is leasing its worktree');

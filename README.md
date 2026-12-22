@@ -110,6 +110,23 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Automatic review.** Every automatic landing needs a separate reviewer on the clean accepted commit. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
 
+### Corrections and affected tests
+
+Every new build needs a unique, nonempty checkbox per outcome under `## mate spec`. Issue-only builds get a default reproduction check. Examples in code fences do not count.
+
+For a recurring failure, reuse a short technical identifier. Start a steering message with `[correction:cart-total]` or a review with `FAIL - [correction:cart-total]`. Mate counts distinct builds per project, including closed tasks. When a second build has the same tag, add or strengthen a test and include a passing `Regression: cart-total` criterion. The evidence field must be the exact added or modified test path. Describe the before and after behavior in the observation. Have the reviewer reproduce both outcomes. Use standard test filenames such as cart.test.js, cart.spec.ts, test_cart.py or cart_test.go.
+
+For projects using Node's built-in test runner, opt into automatic selection in docs/FEATURE-MAP.md with this table. Include route and navigation columns if useful.
+
+| Feature | Files | Tests | Related |
+| --- | --- | --- | --- |
+| Cart | src/cart/, src/totals.js | test/cart.test.js | Checkout |
+| Checkout | src/checkout/ | test/checkout.test.js | Cart |
+
+Use comma-separated repository paths, trailing slashes for directories and exact feature names. Crew `mate report done` runs tracked Node test files for changed features and their immediate neighbors in either direction. It runs Node directly inside the build worktree with crew permissions. Map entries cannot contain commands or globs. Projects using other runners should keep the existing human-readable map without these four headers.
+
+For each selected test include a passing `Affected: test/cart.test.js` criterion with the observed result. Landing checks the committed map and accepted revision, including when a pipeline changes the head. The lead never runs scripts from the map. Reviewers must independently check evidence, especially for remote or rebased work. Run `node --test test/features.test.ts test/corrections.test.ts test/evidence.test.ts test/delivery.test.ts` for focused verification.
+
 **Verification before landing**
 
 After the build reports ready, the lead pipes a sanitized JSON report to `mate verify <id>`. Match the accepted full commit and copy each brief checkbox label exactly. Independently compare results with the original intent. Never include secrets or customer data. Use low, normal, high or irreversible risk. High and irreversible work needs explicit approval. Mark failures fail and unavailable checks blocked. Either blocks landing until corrected. Recheck after any change.

@@ -21,3 +21,20 @@ A user-facing change, including small tweaks, also needs `mate spawn --review <i
 Tell the user the PR's full `https://` URL copied from the ready line or `mate status <id>`, a short outcome summary, and the no-mistakes risk level when there is one. A user instruction to merge is explicit authority (`mate merge <id> --approved --expected-head <sha>`); `yolo` is the only standing one. The watcher reads every recorded PR on its own cadence and wakes you when CI turns red (steer the crew member to fix it), when the PR turns green and mergeable, or when it is closed or merged on GitHub. `mate pr-check <id>` reads it live on demand.
 
 After a confirmed merge, `mate merge` (or the watcher, for a merge made on GitHub) refreshes the clone, fast-forwards the `live:` folder and cleans up once the landed-work test passes; `mate land <id>` finishes a cleanup that did not complete. Clean up any other build only after landing is confirmed. A refusal for uncommitted or unlanded work is a stop-and-investigate result, never an obstacle to bypass; `--force` only on the user's explicit word to discard. After cleanup, re-check the queue (`mate backlog ready`) and dispatch what has cleared.
+
+### Corrections and affected tests
+
+Every new build needs a unique, nonempty checkbox per outcome under `## mate spec`. Issue-only builds get a default reproduction check. Examples in code fences do not count.
+
+For a recurring failure, reuse a short technical identifier. Start a steering message with `[correction:cart-total]` or a review with `FAIL - [correction:cart-total]`. Mate counts distinct builds per project, including closed tasks. When a second build has the same tag, add or strengthen a test and include a passing `Regression: cart-total` criterion. The evidence field must be the exact added or modified test path. Describe the before and after behavior in the observation. Have the reviewer reproduce both outcomes. Use standard test filenames such as cart.test.js, cart.spec.ts, test_cart.py or cart_test.go.
+
+For projects using Node's built-in test runner, opt into automatic selection in docs/FEATURE-MAP.md with this table. Include route and navigation columns if useful.
+
+| Feature | Files | Tests | Related |
+| --- | --- | --- | --- |
+| Cart | src/cart/, src/totals.js | test/cart.test.js | Checkout |
+| Checkout | src/checkout/ | test/checkout.test.js | Cart |
+
+Use comma-separated repository paths, trailing slashes for directories and exact feature names. Crew `mate report done` runs tracked Node test files for changed features and their immediate neighbors in either direction. It runs Node directly inside the build worktree with crew permissions. Map entries cannot contain commands or globs. Projects using other runners should keep the existing human-readable map without these four headers.
+
+For each selected test include a passing `Affected: test/cart.test.js` criterion with the observed result. Landing checks the committed map and accepted revision, including when a pipeline changes the head. The lead never runs scripts from the map. Reviewers must independently check evidence, especially for remote or rebased work. Run `node --test test/features.test.ts test/corrections.test.ts test/evidence.test.ts test/delivery.test.ts` for focused verification.

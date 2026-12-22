@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { acceptanceCriteria } from './delivery.ts';
 import { secretContents } from './git.ts';
 import { briefFile, mutateTask, requireTask, type Task } from './tasks.ts';
 
@@ -30,9 +31,8 @@ function validate(report: Verification, head: string, id: string, env: NodeJS.Pr
     if (names.has(name)) throw new Error('Verification has a duplicate criterion.');
     names.add(name);
   }
-  const spec = readFileSync(briefFile(id,env),'utf8').split(/^## mate spec\s*$/m).at(-1)!;
-  for (const match of spec.matchAll(/^\s*[-*] \[[ xX]\] (.+)$/gm)) {
-    if (!names.has(match[1]!.trim())) throw new Error('Verification missing criterion from the task brief.');
+  for (const criterion of acceptanceCriteria(readFileSync(briefFile(id, env), 'utf8'), true)) {
+    if (!names.has(criterion)) throw new Error('Verification missing criterion from the task brief.');
   }
 }
 

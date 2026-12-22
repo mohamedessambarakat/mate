@@ -36,24 +36,51 @@ export interface BriefInput {
 
 const norm = (s: string): string => s.trim().toLowerCase().replace(/[‘’]/g, "'");
 
+function* briefLines(text: string) {
+  let fence = '';
+  for (const line of text.split(/\r?\n/)) {
+    const mark = /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
+    yield { line, fenced: Boolean(fence || mark) };
+    if (fence) {
+      if (mark?.startsWith(fence) && line.trim() === mark) fence = '';
+      continue;
+    }
+    if (mark) fence = mark;
+  }
+}
+
+/** Only checklist items outside examples count. GitHub issue data uses a variable-length fence. */
+export function acceptanceCriteria(text: string, rendered = false): string[] {
+  const names: string[] = [];
+  let inSpec = !rendered;
+  for (const { line, fenced } of briefLines(text)) {
+    if (fenced) continue;
+    if (rendered && [SPEC_HEADING, OLD_SPEC_HEADING].includes(norm(line))) inSpec = true;
+    if (!inSpec) continue;
+    const item = /^\s*[-*]\s+\[[ xX]\](?:\s+(.*))?$/.exec(line);
+    if (!item) continue;
+    const label = item[1]?.trim();
+    if (!rendered && (!label || names.includes(label))) throw new Error('Every acceptance criterion must have a unique, non-empty label.');
+    if (label) names.push(label);
+  }
+  return names;
+}
+
 /**
  * Split what mate wrote into its sections. Accepts an optional `Title:` line first, then `## Intent` and `## mate spec`
  * (in either order). Throws, naming what is missing, before anything is made.
  */
 export function parseBriefInput(text: string): BriefInput {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
   let title: string | undefined;
   const contract = CONTRACT_RE.exec(text)?.[1];
   const sections: Record<'intent' | 'spec' | 'pre', string[]> = { intent: [], spec: [], pre: [] };
   let at: 'intent' | 'spec' | 'pre' = 'pre';
-  let fence = false;
-  for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    if (!fence && (norm(line) === norm(INTENT_HEADING) || norm(line) === norm(OLD_INTENT_HEADING))) {
+  for (const { line, fenced } of briefLines(text)) {
+    if (!fenced && (norm(line) === norm(INTENT_HEADING) || norm(line) === norm(OLD_INTENT_HEADING))) {
       at = 'intent';
       continue;
     }
-    if (!fence && (norm(line) === norm(SPEC_HEADING) || norm(line) === norm(OLD_SPEC_HEADING))) {
+    if (!fenced && (norm(line) === norm(SPEC_HEADING) || norm(line) === norm(OLD_SPEC_HEADING))) {
       at = 'spec';
       continue;
     }
@@ -73,6 +100,7 @@ export function parseBriefInput(text: string): BriefInput {
     .split('\n')
     .find((l) => /^\s*(\[boss\]|boss('s (words|ask|intent))?:|boss,)/i.test(l));
   if (addressed) throw new Error(`"${INTENT_HEADING}" must hold the user's words without a speaker label or address, but a line opens with one: ${JSON.stringify(addressed.trim().slice(0, 80))}`);
+  if (!acceptanceCriteria(body('spec')).length) throw new Error('Add at least one acceptance criterion to ## mate spec using - [ ] outcome and how to check it.');
   return { ...(title ? { title } : {}), intent: body('intent'), spec: body('spec'), ...(contract ? { contractMode: contract } : {}) };
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { runAffectedTests } from './features.ts';
 import { health } from './health.ts';
 import { recordEvidence } from './evidence.ts';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +20,7 @@ import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
 import { remoteCommand } from './remote-side.ts';
-import { crewMember, resolveId } from './tasks.ts';
+import { crewMember, requireTask, resolveId } from './tasks.ts';
 import { logHookError, readJson, sleepSync, writeJsonAtomic } from './fsx.ts';
 import { codeRoot, configPath, home, stateDir } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
@@ -578,6 +579,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const crew = env.MATE_TASK === undefined ? crewMember(env) : null;
       if (crew && crew.id !== resolveId(id, env)) {
         throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: it may report only its own task, not ${resolveId(id, env)}.`);
+      }
+      if (state === 'done' && env.MATE_TASK) {
+        const build = requireTask(id, env);
+        if (build.mode && build.worktree) {
+          const tests = runAffectedTests(build.worktree, build.baseSha, env);
+          if (tests.length) out('Passed affected tests: ' + tests.join(', '));
+        }
       }
       out(reportStatus(env.MATE_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
       return 0;
