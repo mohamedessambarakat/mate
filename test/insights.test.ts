@@ -109,6 +109,8 @@ describe('repeated corrections without a tag', () => {
       assert.doesNotMatch(health().out, /Possible repeat/);
       send('a', 'The discount rounding drops a cent from the cart total');
       assert.match(send('c', 'Cart total is a cent short: discount rounding'), /mate health shop tag <slug> a c/, "not a's unrelated sidebar-gap");
+      send('d', '[correction:cart-cents] Checkout shows coupon savings twice on mobile');
+      assert.match(send('b', 'Mobile checkout shows the coupon savings twice'), /mate health shop tag cart-cents b d/, 'the tag of the correction that matched');
       send('a', 'Discount rounding still drops a cent from the cart total');
       assert.equal(health().out.match(/Possible repeat in a and c/g)?.length, 1);
       assert.doesNotMatch(health().out, /Possible repeat in c and a/);
@@ -281,6 +283,8 @@ describe('slowdowns in a release survey', () => {
     assert.equal(slow('LATENCY cart 1000 1200'), true);
     assert.equal(slow('LATENCY cart 1000 1199'), false);
     assert.equal(slow('LATENCY cart 10 30'), false, 'three times slower, but 20 ms');
+    assert.equal(slow('LATENCY cart 100 149'), false);
+    assert.equal(slow('LATENCY cart 100 150'), true);
     assert.equal(slow('LATENCY cart 1000 1100', 10), true);
     assert.equal(slow('LATENCY cart 1000 400'), false);
   });
@@ -363,13 +367,15 @@ it('health splits the hours between building and checking', () => {
     const start = Date.parse('2026-01-01T00:00:00.000Z') / 1000;
     saveTask(task('build', { mode: 'direct-PR' }), env);
     saveTask(task('review', { reviewOf: 'build', role: 'reviewer' }), env);
+    saveTask(task('release', { kind: 'survey', role: 'enduser' }), env);
+    appendStatus('release', formatStatusLine('done', 'x', { at: start + 3600 }), env);
     saveTask(task('research', { kind: 'survey', role: 'researcher' }), env);
     appendStatus('research', formatStatusLine('done', 'x', { at: start + 9 * 3600 }), env);
     saveTask(task('open', { mode: 'direct-PR', status: 'running' }), env);
     appendStatus('build', formatStatusLine('done', 'first', { at: start + 3600 }), env);
     appendStatus('build', formatStatusLine('done', 'second', { at: start + 3 * 3600 }), env);
     appendStatus('review', formatStatusLine('done', 'PASS - INTERNAL - ok', { at: start + 3600 }), env);
-    assert.match(health().out, /building 3\.0, checking 1\.0 \(25%\)/);
+    assert.match(health().out, /building 3\.0, checking 2\.0 \(40%\)/);
   } finally {
     cleanup(dir);
   }
