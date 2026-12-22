@@ -153,7 +153,10 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
     } else if (t.repo && t.branch && (worktree || returnedFrom)) {
       // The commit the landed test judged (null: the worktree went back in an earlier attempt, so only the branch tip is judged).
       let tested: string | null = null;
-      if (worktree && !opts.force && t.kind !== 'survey') {
+      if (worktree && !opts.force && t.reviewOf) {
+        const clean = worktreeRun(t.repo, worktree, ['status', '--porcelain'], { gitDir: t.gitDir });
+        if (foreignWorktree(t, worktree) || clean.status !== 0 || clean.stdout.trim() || branchSha(t.repo, t.branch) !== t.reviewHead) throw new Error('Review checkout changed. Inspect it before closing.');
+      } else if (worktree && !opts.force && t.kind !== 'survey') {
         const landed = landedWork(t);
         if (!landed.landed) throw refuse(landed.why);
         out.push(`Landed: ${landed.why}.`);
@@ -162,7 +165,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       // The branch is judged as well: its tip can differ from the worktree HEAD the test read, and only landed work may be deleted
       // or built on (--after). Discarded work is not.
       const tip = branchSha(t.repo, t.branch);
-      const tipLanded = Boolean(tip) && !opts.force && t.kind !== 'survey' && (tip === tested || landedCommit({ mode: t.mode, merge: t.merge, prHead: t.prHead, repo: t.repo }, tip as string).landed);
+      const tipLanded = Boolean(tip) && !t.reviewOf && !opts.force && t.kind !== 'survey' && (tip === tested || landedCommit({ mode: t.mode, merge: t.merge, prHead: t.prHead, repo: t.repo }, tip as string).landed);
       if (tip && tip !== t.baseSha && tipLanded) committed = tip;
       if (worktree) {
         if (t.leased) returnWorktree(t.repo, worktree, env, t.gitDir);

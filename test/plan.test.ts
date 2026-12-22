@@ -1,3 +1,4 @@
+import { acceptedHead, reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -304,7 +305,8 @@ describe('backlog transitions', () => {
       assert.match(cli(env, ['close', id]).err, /its work has not landed/, 'unlanded work is not torn down');
       assert.equal(item(env, id)?.state, 'in_flight');
       // The merge lands the branch and its cleanup closes the task, which moves the item.
-      const merged = cli(env, ['merge', id, '--approved']);
+      reviewed(env, id);
+      const merged = cli(env, ['merge', id, '--approved', '--expected-head', acceptedHead(env, id)]);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`Backlog: ${id} is Done`));
       assert.equal(item(env, id)?.state, 'done');

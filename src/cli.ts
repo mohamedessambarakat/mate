@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { health } from './health.ts';
+import { recordEvidence } from './evidence.ts';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -70,6 +72,8 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     (mate dispatch lists the roles; a reviewer is one by default);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
+  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
+                                                    local quality history, release survey and confirmed repairs
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
@@ -83,11 +87,12 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate attach <id>                                 print a crew member's results and follow it while it runs
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
-  mate merge <id> [--approved] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
+  mate verify <id>                                 record sanitized verification JSON from stdin for this accepted revision
+  mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
-                                                    no-mistakes + yolo also needs a passed no-mistakes run for that exact head (else ask the user, or --approved);
-                                                    direct-PR + yolo merges on green CI alone, with no review
+                                                    no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
+                                                    all landings need independent review on the accepted commit
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -120,7 +125,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -193,11 +198,11 @@ function noAgents(env: NodeJS.ProcessEnv): boolean {
 }
 
 /** Commands that act and then start queued work (or read a setting): a broken config.json refuses them before they act, not halfway. */
-const NEEDS_CONFIG = new Set(['spawn', 'send', 'control', 'merge', 'land', 'close', 'hold']);
+const NEEDS_CONFIG = new Set(['health', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'close', 'hold']);
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only mate may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+const MANAGING = new Set(['health', 'setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief', 'setup']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -520,6 +525,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       return 0;
     }
 
+    case 'health':
+      out(health(rest, env));
+      return 0;
+
     case 'status': {
       const { positionals } = parse(rest, {});
       out(statusText(positionals[0] === undefined ? undefined : resolveId(positionals[0], env), env));
@@ -582,9 +591,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       return 0;
     }
 
+    case 'verify': {
+      const { positionals } = parse(rest, {});
+      if (positionals.length !== 1) throw new Error('verify needs one build id and evidence JSON on stdin');
+      const count = recordEvidence(resolveId(positionals[0]!, env), readStdin('verification'), env);
+      out(count + ' criteria verified');
+      return 0;
+    }
+
     case 'merge': {
       const { values, positionals } = parse(rest, {
         approved: { type: 'boolean' },
+        'waive-pipeline': { type: 'boolean' },
         pr: { type: 'string' },
         'expected-head': { type: 'string' },
         'allow-red': { type: 'string' },
@@ -600,6 +618,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         resolveId(positionals[0], env),
         {
           approved: Boolean(values.approved),
+          waivePipeline: Boolean(values['waive-pipeline']),
           url: values.pr as string | undefined,
           expectedHead: head,
           allowRed: values['allow-red'] as string | undefined,

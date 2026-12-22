@@ -1,3 +1,4 @@
+import { acceptedHead, reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -32,7 +33,8 @@ describe('dependent tasks', () => {
 
       const committed = git(clone, 'rev-parse', branchOf(env, first)).trim();
       assert.equal(getTask(first, env)?.localDoneHead, committed);
-      const merged = cli(env, ['merge', first, '--approved']);
+      reviewed(env, first);
+      const merged = cli(env, ['merge', first, '--approved', '--expected-head', acceptedHead(env, first)]);
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(first, env)?.committed, committed);
       const done = await waitFor(second, env, ['done', 'failed']);

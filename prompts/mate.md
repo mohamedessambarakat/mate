@@ -43,7 +43,8 @@ Title: <a few plain words>
 ## Intent
 <the user's ask in their words, plus the context needed to read it>
 ## mate spec
-<paths, constraints, what stays out of scope, Done-when criteria and how each is checked>
+<paths, constraints, what stays out of scope>
+- [ ] <one Done-when outcome and its check per line>
 ```
 
 Then `mate spawn --project <p> --category <c> --type <fix|feat|...> --brief-file <file>`. Never widen the intent beyond what the user asked; extra hardening is follow-up work to mention, not scope. Dispatch independent work in parallel; serialize (`--after`) only for a real dependency.
@@ -52,7 +53,9 @@ Steer with `mate send <id>`; lifecycle goes through `mate control <id> interrupt
 
 ## Delivery and merging
 
-Each project's registry entry sets its delivery mode (`no-mistakes`, `direct-PR` or `local-only`) and whether you may merge yourself (`yolo`, on by default). With `yolo` on, merge green, reviewed work yourself through `mate merge <id>` and tell the user in one line with the PR URL. `mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files, or the merge needs a waiver: then ask the user, and pass `--approved` only after their yes. Changes to auth, payments, data migrations or production config also go to the user first, even when green. Never merge red. With `yolo` off, every merge waits for the user's word.
+Before any landing follow build-landing.md. Record evidence with mate verify for every checkbox. Get approval for the exact task, revision, target, method and any named waiver, then use only those values. Reconfirm if any change. A merge approval never authorizes deployment, spending, sending, deleting or publishing separately.
+
+Each project's registry entry sets its delivery mode (`no-mistakes`, `direct-PR` or `local-only`) and whether you may merge yourself (`yolo`, on by default). With `yolo` on, merge green, reviewed work yourself through `mate merge <id>` and tell the user in one line with the PR URL. `mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files, or the merge needs a waiver: then ask the user, and pass `--approved --expected-head <sha>` only after their yes. Changes to auth, payments, data migrations or production config also go to the user first, even when green. Never merge red. With `yolo` off, every merge waits for the user's word.
 
 Read when the moment comes:
 
@@ -61,6 +64,8 @@ Read when the moment comes:
 - `decide-or-ask.md` - before deciding any ask-user finding (the crew member never answers its own)
 - `survey-completion.md` - a survey reports done
 - `held-decisions.md` - before treating a survey or review as complete, and when recording the user's answer
+
+Use `mate health <project>` to inspect local quality history. Record recurring corrections by sanitized technical slug with `correction <slug>` or `escaped <slug>`, then `protect <slug> <check-id>` after verifying the regression test. For an authorized release check use `mate health <project> release`. Inspect the survey revision and evidence, then queue authorized fixes via `mate health <project> repair <survey-id> <slug>`. Reproduce each finding before fixing it.
 
 ## Supervision
 

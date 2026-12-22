@@ -1,3 +1,5 @@
+import { reportStatus } from '../src/report.ts';
+import { acceptedHead, reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -11,7 +13,7 @@ import { stoppedResponding } from '../src/watch.ts';
 import { scan } from '../src/watch.ts';
 import { getTask, listTasks, mutateTask } from '../src/tasks.ts';
 import { hcInvocation } from '../src/terminal.ts';
-import { cleanup, cli, waitForTabExit, fakeGhEnv, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, addOrigin, githubSource, cloneOf, taskFilePath, tmpDir } from './helpers.ts';
+import { cleanup, cli, waitFor, waitForTabExit, fakeGhEnv, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, addOrigin, githubSource, cloneOf, taskFilePath, tmpDir } from './helpers.ts';
 
 const win = process.platform === 'win32';
 const fakeHc = join(codeRoot, 'test', 'fake-hc.mjs');
@@ -274,7 +276,17 @@ describe('remote crew members: a build on the machine, end to end', () => {
       // Merge it on green, then close: the Mac's worktree goes back to its pool.
       writeFileSync(w.prFile, JSON.stringify(prState(head, done.branch as string)));
       assert.equal(cli(w.env, ['add', w.source, '--name', 'repo', '--yolo']).code, 0);
-      const merged = cli(w.env, ['merge', id, '--approved']);
+      const spawnedReview = cli(w.env, ['spawn', '--review', id], 'Check the remote change');
+      assert.equal(spawnedReview.code, 0, spawnedReview.err);
+      const review = idFrom(spawnedReview.out);
+      const reviewer = await waitFor(review, w.env, ['done', 'failed']);
+      assert.equal(reviewer.reviewHead, head);
+      assert.equal(git(reviewer.cwd, 'rev-parse', 'HEAD').trim(), head);
+      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env);
+      const closed = cli(w.env, ['close', review]);
+      assert.equal(closed.code, 0, closed.err);
+      reviewed(w.env, id, false);
+      const merged = cli(w.env, ['merge', id, '--approved', '--expected-head', acceptedHead(w.env, id)]);
       assert.equal(merged.code, 0, merged.err + merged.out);
       assert.match(merged.out, /merged https:\/\/github.com\/example\/repo\/pull\/7/);
       assert.equal(getTask(id, w.env)!.status, 'closed', merged.out);

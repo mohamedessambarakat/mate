@@ -1,3 +1,4 @@
+import { assertReviewed } from './reviews.ts';
 import { riskyRefusal } from './risky.ts';
 import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
@@ -17,6 +18,7 @@ export interface MergeOptions {
   url?: string;
   /** The user explicitly said to merge this, now. Without it only a yolo project's green work may be merged. */
   approved?: boolean;
+  waivePipeline?: boolean;
   /** Waive exactly this one check that is not green (needs --approved). */
   allowRed?: string;
   /** Waive exactly this one required check that has not reported (needs --approved). */
@@ -40,12 +42,13 @@ function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
  * work only. A red or unreported check is waived only on the user's word.
  */
 function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessEnv): 'user' | 'yolo' {
-  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving: Boolean(opts.allowRed || opts.allowMissing) }, env);
+  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving: Boolean(opts.allowRed || opts.allowMissing || opts.waivePipeline) }, env);
   if (away) throw new Error(away);
-  if ((opts.allowRed || opts.allowMissing) && !opts.approved) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the user (--approved). Nothing was merged.');
+  if ((opts.allowRed || opts.allowMissing || opts.waivePipeline) && !opts.approved) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the user (--approved). Nothing was merged.');
+  if (opts.waivePipeline && t.mode !== 'no-mistakes') throw new Error('--waive-pipeline applies only to no-mistakes builds.');
   if (opts.approved) return 'user';
   if (p.yolo) return 'yolo';
-  throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved). Nothing was merged.`);
+  throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved --expected-head <sha>). Nothing was merged.`);
 }
 
 function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
@@ -69,6 +72,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const out: string[] = [];
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
+    if (by === 'user' && t.localDoneHead && (!opts.expectedHead || opts.expectedHead !== t.localDoneHead)) throw new Error('Local approval requires --expected-head matching the accepted local revision.');
     const line = mergeLocal(t, env, by === 'yolo');
     out.push(line);
     record(id, { how: 'local fast-forward', head: t.localDoneHead as string, at: new Date().toISOString(), authority: by }, env);
@@ -111,13 +115,12 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const pending = checks.unknownOnly ? ' (GitHub is still computing mergeability: run the merge again shortly)' : '';
     throw new Error(`refusing to merge ${url}${pending}:\n${checks.refusals.map((r) => `  - ${r}`).join('\n')}`);
   }
-  // A yolo self-merge of a no-mistakes build is the pipeline's pass, not the crew member's word: a done line is only text.
-  // The user's own "merge it" (--approved) is not gated, and direct-PR and local-only have no pipeline to ask.
+  // Approval for a risky path does not authorize a missing pipeline review.
   let reviewLine: string | null = null;
-  if (by === 'yolo' && t.mode === 'no-mistakes') {
+  if (t.mode === 'no-mistakes' && !opts.waivePipeline) {
     const proof = pipelineReviewProof(t, url, checks.head, env);
     if (!proof.ok) {
-      throw new Error(`refusing a yolo self-merge of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the user; if the user says "merge it", run \`mate merge ${id} --approved\`. Nothing was merged.`);
+      throw new Error(`refusing ${by === 'yolo' ? 'a yolo self-merge' : 'an approved merge'} of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the user; only with an explicit pipeline waiver run \`mate merge ${id} --approved --expected-head <sha> --waive-pipeline\`. Nothing was merged.`);
     }
     reviewLine = `no-mistakes: ${proof.why}`;
   }
@@ -150,6 +153,8 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (moved.length) throw new Error(`refusing to merge ${url}: ${moved.join(', ')} while its files were read. Nothing was merged; run the merge again.`);
   if (reviewLine) out.push(reviewLine);
   out.push(`verified: ${url} is open and mergeable, with every unwaived required check reported and every unwaived check green at head ${checks.head}, and no secret-looking files in it or any of its commits`);
+  assertReviewed(t, checks.head, env, landed.touched, by === 'user');
+  if (by === 'user' && !opts.expectedHead) throw new Error('Approval requires --expected-head matching the revision the user approved.');
   const merged = mergePinned(url, checks.head, method, cwd, env);
   const after = viewPr(url, cwd, env);
   if (after.state.toUpperCase() !== 'MERGED') {
@@ -246,7 +251,7 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const project = loadProjects(env).find((p) => p.name === t.project);
   // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
   if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
-  const next = project?.yolo ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved)`;
+  const next = project?.yolo ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved --expected-head <sha>)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }
 
