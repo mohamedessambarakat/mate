@@ -17,7 +17,7 @@ export interface CheckResult {
 }
 
 /** Run one process, killing it (and what it started) after timeoutMs. Output goes to a file, so a stuck child cannot hold a pipe open. */
-function runWith(command: string, start: (fd: number) => ChildProcess, timeoutMs: number): Promise<CheckResult> {
+function runWith(command: string, start: (fd: number) => ChildProcess, timeoutMs: number, wholeOutput = false): Promise<CheckResult> {
   const file = join(os.tmpdir(), `mate-check-${process.pid}-${Math.random().toString(36).slice(2, 8)}.log`);
   const fd = openSync(file, 'w');
   const started = Date.now();
@@ -36,7 +36,7 @@ function runWith(command: string, start: (fd: number) => ChildProcess, timeoutMs
       closeSync(fd);
       const text = error ? error.message : readFileSync(file, 'utf8');
       rmSync(file, { force: true });
-      resolve({ command, ok: code === 0 && !timedOut, exitCode: code, timedOut, seconds: Math.round((Date.now() - started) / 1000), output: lastLines(text, 40).slice(-3000) });
+      resolve({ command, ok: code === 0 && !timedOut, exitCode: code, timedOut, seconds: Math.round((Date.now() - started) / 1000), output: wholeOutput ? text : lastLines(text, 40).slice(-3000) });
     };
     child.on('error', (err) => end(null, err));
     child.on('close', (code) => end(code));
@@ -51,9 +51,10 @@ export function runCheck(command: string, cwd: string, timeoutMs: number, env: N
 /**
  * Run a program by its absolute path with an argument list, through no shell (a Windows .cmd shim excepted, which only starts
  * through cmd.exe, still by its absolute path). A shell started in a project folder would find the folder's own gh.bat or
- * gh.cmd before the real one on PATH, and run whatever a cloned repository put there. `label` is what the result shows.
+ * gh.cmd before the real one on PATH, and run whatever a cloned repository put there. `label` is what the result shows;
+ * `wholeOutput` keeps all of the output, for a caller that parses it.
  */
-export function runProgram(file: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, label: string): Promise<CheckResult> {
+export function runProgram(file: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, label: string, wholeOutput = false): Promise<CheckResult> {
   const shim = isCmdShim(file);
   return runWith(
     label,
@@ -62,5 +63,6 @@ export function runProgram(file: string, args: string[], cwd: string, timeoutMs:
         ? spawn([file, ...args].map(quoteForCmd).join(' '), { cwd, env, shell: true, stdio: ['ignore', fd, fd], windowsHide: true })
         : spawn(file, args, { cwd, env, shell: false, stdio: ['ignore', fd, fd], windowsHide: true }),
     timeoutMs,
+    wholeOutput,
   );
 }

@@ -28,6 +28,8 @@ export interface Profile {
   effort?: Effort;
   /** What this model does best, in plain words: how mate chooses between a category's models. */
   bestFor?: string;
+  /** Keep exactly this model: `mate models update` leaves it alone. */
+  locked?: boolean;
 }
 
 export interface Category {
@@ -44,6 +46,8 @@ export interface LeadSettings {
   agent?: string;
   model?: string;
   effort?: Effort;
+  /** Keep exactly this model: `mate models update` leaves it alone. */
+  locked?: boolean;
 }
 
 export interface LaneConfig {
@@ -83,6 +87,11 @@ function effort(v: unknown, where: string): Effort | undefined {
   return v as Effort | undefined;
 }
 
+function flag(v: unknown, where: string): boolean | undefined {
+  if (v !== undefined && typeof v !== 'boolean') throw new Error(`${where} must be true or false`);
+  return v;
+}
+
 /** The object without its undefined fields. */
 function given<T extends object>(o: { [K in keyof T]: T[K] | undefined }): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
@@ -100,10 +109,10 @@ export function validateCategories(v: unknown, where: string): Categories {
       if (!Array.isArray(c.use) || !c.use.length) throw new Error(`${at}.use must be a list with at least one model`);
       const use = c.use.map((p, i): Profile => {
         const pat = `${at}.use[${i}]`;
-        const x = fields(p, pat, ['agent', 'model', 'effort', 'bestFor']);
+        const x = fields(p, pat, ['agent', 'model', 'effort', 'bestFor', 'locked']);
         const agent = text(x.agent, `${pat}.agent`);
         if (!agent) throw new Error(`${pat}.agent is required`);
-        return given<Profile>({ agent, model: text(x.model, `${pat}.model`), effort: effort(x.effort, `${pat}.effort`), bestFor: text(x.bestFor, `${pat}.bestFor`) });
+        return given<Profile>({ agent, model: text(x.model, `${pat}.model`), effort: effort(x.effort, `${pat}.effort`), bestFor: text(x.bestFor, `${pat}.bestFor`), locked: flag(x.locked, `${pat}.locked`) });
       });
       return [name, { when, use }];
     }),
@@ -111,8 +120,8 @@ export function validateCategories(v: unknown, where: string): Categories {
 }
 
 export function validateLead(v: unknown, where: string): LeadSettings {
-  const o = fields(v, where, ['agent', 'model', 'effort']);
-  return given<LeadSettings>({ agent: text(o.agent, `${where}.agent`), model: text(o.model, `${where}.model`), effort: effort(o.effort, `${where}.effort`) });
+  const o = fields(v, where, ['agent', 'model', 'effort', 'locked']);
+  return given<LeadSettings>({ agent: text(o.agent, `${where}.agent`), model: text(o.model, `${where}.model`), effort: effort(o.effort, `${where}.effort`), locked: flag(o.locked, `${where}.locked`) });
 }
 
 /** An ntfy topic. The name is all anyone needs to read or send its messages, so an error never repeats it. */

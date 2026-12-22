@@ -58,7 +58,7 @@ export function parseProfile(text: string, config: Pick<Config, 'agents'>, role:
   return { agent, ...(model ? { model } : {}), ...(effort ? { effort: effort as Profile['effort'] } : {}) };
 }
 
-/** A category's models from a comma-separated answer; bestFor notes are kept for models the category already listed. */
+/** A category's models from a comma-separated answer; bestFor notes and locks are kept for models the category already listed. */
 export function parseUse(text: string, config: Pick<Config, 'agents'>, before: Profile[]): Profile[] {
   const use = text
     .split(',')
@@ -66,8 +66,8 @@ export function parseUse(text: string, config: Pick<Config, 'agents'>, before: P
     .filter(Boolean)
     .map((x) => {
       const p = parseProfile(x, config);
-      const note = before.find((b) => b.agent === p.agent && b.model === p.model)?.bestFor;
-      return note ? { ...p, bestFor: note } : p;
+      const old = before.find((b) => b.agent === p.agent && b.model === p.model);
+      return { ...p, ...(old?.bestFor ? { bestFor: old.bestFor } : {}), ...(old?.locked ? { locked: true } : {}) };
     });
   if (!use.length) throw new Error('name at least one model');
   return use;
@@ -109,7 +109,8 @@ export async function setupConfig(current: Config, ask: Ask, say: (s: string) =>
   const lead = await askUntil(ask, 'Lead (agent:model:effort)', leadDefault, (s) => {
     const p = parseProfile(s, current, 'lead');
     if (!leaders.includes(p.agent)) throw new Error(`${p.agent} cannot lead (only ${leaders.join(', ')})`);
-    return p as LeadSettings;
+    const same = current.lead?.agent === p.agent && current.lead.model === p.model;
+    return { ...p, ...(same && current.lead?.locked ? { locked: true } : {}) } as LeadSettings;
   }, say);
   say('\nCrew categories: list the models for each, best first, as agent:model:effort, comma-separated. Enter keeps what is shown.');
   const base = current.categories ?? DEFAULT_CATEGORIES;

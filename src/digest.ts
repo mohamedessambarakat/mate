@@ -6,6 +6,7 @@ import { isCmdShim, resolveExecutable } from './command.ts';
 import { configProblem, loadConfig, loadProjects, memoryFolder } from './config.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { ghPath, runGh } from './github.ts';
+import { newerModelsLine } from './models.ts';
 import { BEAT_MS, beginNotice, finishNotice, touchNotice } from './notices.ts';
 import { tangleBranch } from './projects.ts';
 import { cliPath, home, learningsPath, legacyBossPath, stateDir } from './paths.ts';
@@ -24,6 +25,7 @@ import { treehousePath } from './worktree.ts';
  * session by mate's SessionStart hook or by `mate digest`. In order:
  *   1. LOCK         take the session lock first, before anything changes shared state; without it the session is read-only
  *   2. BOOTSTRAP    detect-only tool checks (herdr-app/hc versions, treehouse, no-mistakes, tasks-axi, gh) and clone tangles
+ *      MODELS       locked only: one line, once per new version, when a newer model than config.json names is out (models.ts)
  *   3. WAKE QUEUE   locked only: drain and present the durable queue, with its acknowledgement command
  *   4. SUPERVISION  how this session is supervised (the Stop hook owns the watcher)
  *   5. FLEET STATE  every open task with its current state and the recovery it needs
@@ -240,6 +242,8 @@ export function sessionDigest(env: NodeJS.ProcessEnv, opts: { payloadSession?: s
   const sections: string[] = [lockSection(got, me, env)];
   const boot = bootstrapProblems(env);
   sections.push(boot.length ? `BOOTSTRAP (detect only; install or upgrade only after the user says yes):\n${boot.map((l) => `- ${l}`).join('\n')}` : 'BOOTSTRAP: all tools present.');
+  const newer = locked ? newerModelsLine(env) : null;
+  if (newer) sections.push(newer);
   sections.push(locked ? describeDrain(drainWakes(env)) : 'WAKE QUEUE: not drained (read-only session).');
   const need = supervisionNeed(env);
   sections.push(`${SUPERVISION}\nNow: ${need.length ? `supervision needed (${need.join(', ')}); watcher ${watcherHealthy(env) ? 'running' : 'arms at the end of this turn'}` : 'nothing needs supervision'}.${listChecks(env).length ? ` Checks: ${listChecks(env).map((c) => c.name).join(', ')}.` : ''}`);
