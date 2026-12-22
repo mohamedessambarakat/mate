@@ -21,6 +21,7 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       run: ${{ steps.pick.outputs.run }}
       windows: ${{ steps.pick.outputs.windows }}
+      macos: ${{ steps.pick.outputs.macos }}
       lane: ${{ steps.pick.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,8 +37,7 @@ jobs:
           # The oldest supported Node is the slowest job, so it runs in two shards.
           ubuntu='{"os":"ubuntu-latest","node":"24","shard":"1/1"}'
           oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/2"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/2"}'
-          full="{\"include\":[$ubuntu,$oldest,{\"os\":\"macos-latest\",\"node\":\"24\",\"shard\":\"1/1\"}]}"
-          nomac="{\"include\":[$ubuntu,$oldest]}"
+          every="{\"include\":[$ubuntu,$oldest]}"
           linux="{\"include\":[$ubuntu]}"
           # A missing, failed, or unexpected classifier result uses the full matrix.
           lane=full
@@ -48,16 +48,17 @@ jobs:
             fi
           fi
           case "$lane" in
-            skip)  run=false; matrix="$linux"; windows=false ;;
-            linux) run=true; matrix="$linux"; windows=false ;;
-            nomac) run=true; matrix="$nomac"; windows=true ;;
-            full)  run=true; matrix="$full"; windows=true ;;
+            skip)  run=false; matrix="$linux"; windows=false; macos=false ;;
+            linux) run=true; matrix="$linux"; windows=false; macos=false ;;
+            nomac) run=true; matrix="$every"; windows=true; macos=false ;;
+            full)  run=true; matrix="$every"; windows=true; macos=true ;;
           esac
           {
             echo "lane=$lane"
             echo "run=$run"
             echo "matrix=$matrix"
             echo "windows=$windows"
+            echo "macos=$macos"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -116,16 +117,41 @@ jobs:
           npm install -g .
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
 
-  windows:
-    # Keep one stable status check for Windows and require all shards to pass.
-    name: test (windows-latest, 24)
-    needs: [changes, windows-shard]
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.windows != 'false')
+  macos:
+    # Its own job, outside the required check: hosted macOS runners are often not available.
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    timeout-minutes: 20
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Install globally and run
+        run: |
+          npm install -g .
+          MATE_HOME="$RUNNER_TEMP/mate-home" mate help
+
+  required:
+    # The one check main requires. It always reports, and passes only when every Linux and Windows job that should run passed.
+    needs: [changes, test, windows-shard]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check Windows shards
+      - name: Check Linux and Windows jobs
         env:
           CHANGES: ${{ needs.changes.result }}
-          RESULT: ${{ needs.windows-shard.result }}
-        run: test "$CHANGES" = success && test "$RESULT" = success
+          RUN: ${{ needs.changes.outputs.run }}
+          TEST: ${{ needs.test.result }}
+          WINDOWS: ${{ needs.changes.outputs.windows }}
+          SHARDS: ${{ needs.windows-shard.result }}
+        run: |
+          expect() { if [ "$1" = true ]; then echo success; else echo skipped; fi; }
+          echo "changes=$CHANGES test=$TEST windows=$SHARDS"
+          test "$CHANGES" = success && test "$TEST" = "$(expect "$RUN")" && test "$SHARDS" = "$(expect "$WINDOWS")"
