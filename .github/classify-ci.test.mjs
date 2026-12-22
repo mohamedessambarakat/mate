@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { SUBJECT_FORMAT } from '../src/commit.ts';
+import { riskyChanges, riskyRefusal } from '../src/risky.ts';
+
+const classifier = fileURLToPath(new URL('./classify-ci.mjs', import.meta.url));
+
+it('classifies real tree diffs using the full matrix for ambiguous or OS-sensitive changes', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mate-ci-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' }).trim();
+  const write = (path, text = 'fixture') => {
+    const file = join(cwd, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const commit = (title) => {
+    git('add', '-A');
+    git('commit', '-qm', title);
+    return git('rev-parse', 'HEAD');
+  };
+  function classify(base, head) {
+    const result = spawnSync(process.execPath, [classifier], { cwd, env: { ...process.env, BASE: base, HEAD: head }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+
+  try {
+    git('init', '-q', '-b', 'main');
+    for (const path of ['src/terminal.ts', 'README.md', 'LICENSE', 'docs/FEATURE-MAP.md']) write(path);
+    const policySources = new Map(['src/risky.ts', 'src/commit.ts'].map((path) => [path, readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')]));
+    for (const [path, source] of policySources) write(path, source);
+    const base = commit('base');
+    const route = (expected, edit) => {
+      git('checkout', '--detach', '-q', base);
+      edit();
+      assert.equal(classify(base, commit(expected)), expected);
+    };
+    route('skip', () => write('docs/plans/work.md'));
+    for (const path of ['README.md', 'LICENSE', 'docs/FEATURE-MAP.md', 'roles/example.md']) {
+      route('linux', () => write(path, 'updated'));
+    }
+    for (const [path, source] of policySources) route('linux', () => write(path, `${source}\n// Edited policy.\n`));
+    for (const source of ["import fs from 'node:fs';", 'export const platform = process.platform;', "export const order = 'a'.localeCompare('b');"]) {
+      route('full', () => write('src/risky.ts', source));
+    }
+    for (const path of ['src/terminal.ts', 'src/new.ts', 'test/unit.test.ts', 'package.json', '.github/classify-ci.mjs', 'prompts/entry.js', 'docs/unknown.js']) {
+      route('full', () => { write('src/risky.ts', 'updated'); write(path, 'updated'); });
+    }
+    route('full', () => git('mv', 'src/terminal.ts', 'docs/terminal.md'));
+    route('full', () => git('rm', 'src/risky.ts'));
+    route('full', () => git('rm', 'docs/FEATURE-MAP.md'));
+    route('full', () => {
+      if (process.platform === 'win32') git('update-index', '--chmod=+x', 'src/risky.ts');
+      else chmodSync(join(cwd, 'src/risky.ts'), 0o755);
+    });
+    if (process.platform !== 'win32') route('full', () => write('docs/newline\npath.md'));
+    assert.equal(classify('0'.repeat(40), base), 'full');
+    assert.equal(classify('a'.repeat(40), base), 'full');
+    assert.equal(classify(base, base), 'full');
+    // An earlier commit outside the new ancestry can contain an OS-sensitive
+    // path absent from the replacement tree. Comparing both trees sees it.
+    git('checkout', '--detach', '-q', base);
+    write('src/removed-by-force-push.ts');
+    const beforeForcePush = commit('previous history');
+    git('checkout', '--detach', '-q', base);
+    write('docs/note.md');
+    assert.equal(classify(beforeForcePush, commit('replacement history')), 'full');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('covers the portable policy modules with path strings and prompt text', () => {
+  assert.deepEqual(
+    riskyChanges(['apps\\web\\package.json', 'apps/web/package.json', 'src\\server\\run.ts']),
+    [{ file: 'apps\\web\\package.json', why: 'dependencies' }, { file: 'apps/web/package.json', why: 'dependencies' }],
+  );
+  assert.match(riskyRefusal('build', 'sample', ['.github/workflows/test.yml']), /needs|wait for the user's yes/);
+  assert.equal(riskyRefusal('build', 'sample', ['src/index.ts']), null);
+  assert.match(SUBJECT_FORMAT, /type\(scope\): imperative summary/);
+});

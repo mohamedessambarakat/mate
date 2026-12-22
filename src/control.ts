@@ -26,6 +26,10 @@ export function controlTask(id: string, verb: string, opts: { note?: string } = 
     backend.interrupt(t.endpoint);
     const after = backend.state(t.endpoint);
     if (after.liveness !== 'live') throw new Error(`Sent the stop key to ${id}, but its terminal is now ${after.liveness}`);
+    mutateTask(id, cur => ({
+      updatedAt: cur.updatedAt,
+      timings: { ...cur.timings, interruptions: (cur.timings?.interruptions ?? 0) + 1 },
+    }), env);
     return [`Interrupted ${id}: its turn was stopped and the session kept. Steer it with mate send ${id} <message>.`];
   }
   if (verb === 'exit') {

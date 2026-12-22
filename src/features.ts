@@ -2,10 +2,11 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertConfigSafe } from './git.ts';
 import { runOrThrow } from './proc.ts';
-import { requireTask, type Task } from './tasks.ts';
+import { mutateTask, requireTask, type Task } from './tasks.ts';
 
 const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(s => s.trim());
 const values = (cell: string) => cell.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1')).filter(s => s && s !== '-');
+const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const safePath = /^(?:[\w@][\w@.-]*\/)*[\w@][\w@.-]*\/?$/;
 
 export function selectTests(map: string, changed: string[]): string[] {
@@ -55,11 +56,36 @@ export function affectedTests(cwd: string, baseSha?: string | null): string[] {
   const file = 'docs/FEATURE-MAP.md';
   if (!existsSync(join(cwd, file))) return [];
   const map = readFileSync(localFile(cwd, file), 'utf8');
-  if (baseSha && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseSha)) throw new Error('Expected a full base commit id.');
+  if (baseSha && !commitId.test(baseSha)) throw new Error('Expected a full base commit id.');
   assertConfigSafe(['-C', cwd], cwd);
   const git = (...args: string[]) => runOrThrow('git', args, { cwd }).split('\0').filter(Boolean);
   const tracked = git('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseSha ?? 'HEAD', '--');
   return selectTests(map, [...tracked, ...git('ls-files', '--others', '--exclude-standard', '-z')]);
+}
+
+export interface AffectedReceipt {
+  base: string;
+  head: string;
+  tests: string[];
+}
+
+function cleanHead(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  const git = (...args: string[]) => runOrThrow('git', ['--no-replace-objects', ...args], { cwd, env });
+  if (git('status', '--porcelain', '--untracked-files=all').trim()) return;
+  const head = git('rev-parse', '--verify', 'HEAD').trim();
+  if (commitId.test(head)) return head;
+}
+
+/** Give the reviewer immutable endpoints and matching test paths, without copying test output or a builder's verdict. */
+export function reviewRevision(parent: Task | null, head: string): { base?: string; tests?: string[] } {
+  if (!commitId.test(head)) return {};
+  const base = parent?.baseSha;
+  if (!base || !commitId.test(base)) return {};
+  const receipt = parent?.affectedReceipt;
+  return {
+    base,
+    ...(receipt?.head === head && receipt.base === base && Array.isArray(receipt.tests) ? { tests: receipt.tests.filter(path => safePath.test(path)) } : {}),
+  };
 }
 
 export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -69,6 +95,9 @@ export function runAffectedTests(cwd: string, baseSha?: string | null, env: Node
   if (!task || !task.mode || !task.worktree || realpathSync(task.worktree) !== realpathSync(cwd) || realpathSync(process.cwd()) !== realpathSync(cwd)) {
     throw new Error('Run mapped tests inside the build crew worktree.');
   }
+  // Invalidate older proof before running again. A failed or interrupted check cannot leave a previous pass available.
+  if (task.affectedReceipt) mutateTask(task.id, () => ({ affectedReceipt: undefined }), env);
+  const head = baseSha && baseSha === task.baseSha ? cleanHead(cwd, env) : undefined;
   const pkg = JSON.parse(readFileSync(localFile(cwd, 'package.json'), 'utf8'));
   if (!/^node\s+--test(?:\s|$)/.test(pkg.scripts?.test ?? '')) throw new Error('Mapped tests require a node --test project.');
   const index = runOrThrow('git', ['ls-files', '--stage', '-z', '--', ...tests], { cwd });
@@ -81,6 +110,9 @@ export function runAffectedTests(cwd: string, baseSha?: string | null, env: Node
     localFile(cwd, path);
   }
   runOrThrow(process.execPath, ['--test', '--', ...tests], { cwd, env, unset: ['NODE_TEST_CONTEXT'], timeoutMs: 300_000 });
+  if (head && baseSha && cleanHead(cwd, env) === head) {
+    mutateTask(task.id, current => current.baseSha === baseSha ? { affectedReceipt: { base: baseSha, head, tests } } : null, env);
+  }
   return tests;
 }
 

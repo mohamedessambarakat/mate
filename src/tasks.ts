@@ -60,6 +60,7 @@ export interface RemoteInfo {
 
 export interface Task {
   verification?: import('./evidence.ts').Verification;
+  affectedReceipt?: import('./features.ts').AffectedReceipt;
   id: string;
   title: string;
   project: string;
@@ -117,6 +118,7 @@ export interface Task {
   /** When the crew member's current turn began (Claude Code's prompt hook): a status line after it reports this turn. */
   turnStartedAt?: string;
   status: Status;
+  requestTiming?: string;
   timings?: import('./timing.ts').TaskTimings;
   createdAt: string;
   updatedAt: string;
@@ -280,6 +282,7 @@ interface SpawnClaim {
   branch: string | null;
   /** The task it will follow (spawn --after): its record and commit are needed until this one's record is saved. */
   after?: string;
+  requestTiming?: string;
   pid: number;
   /** The spawner's start time (session.ts processStarted), to tell a reused pid apart; null when it could not be read. */
   started: string | null;
@@ -294,7 +297,7 @@ interface SpawnClaim {
  * Cleared once the task record exists. `started` is read by the caller before it takes the queue lock: reading it can take
  * seconds on Windows.
  */
-export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started' | 'after'>, env: NodeJS.ProcessEnv = process.env): void {
+export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started' | 'after' | 'requestTiming'>, env: NodeJS.ProcessEnv = process.env): void {
   writeJsonAtomic(spawningFile(id, env), { ...claim, pid: process.pid, at: Date.now() });
 }
 

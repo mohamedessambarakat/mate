@@ -248,6 +248,8 @@ describe('session lock', () => {
       // The plan commands follow the same lock: a hold or an answer changes the plan, so a read-only session is refused.
       assert.match(cli(asSession(env, other.pid!, 's2'), ['hold', 'x', '--reason', 'y', '--title', 'x']).err, /read-only/);
       assert.match(cli(asSession(env, other.pid!, 's2'), ['answer', 'x', 'yes']).err, /read-only/);
+      assert.match(cli(asSession(env, other.pid!, 's2'), ['timing', '--routine', 'start']).err, /read-only/);
+      assert.equal(cli(asSession(env, other.pid!, 's2'), ['timing', 'baseline']).code, 0);
       // The other session takes over once the owner is gone.
       const dead = identity(asSession(env, 999_999_99, 's0'));
       rmSync(join(env.MATE_HOME!, 'state', 'session.lock'));

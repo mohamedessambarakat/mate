@@ -1,0 +1,9 @@
+# Feature map
+
+These test files give focused feedback before opening a PR. The regular test suite and required CI checks still cover the wider workflow.
+
+| Feature | Files | Tests | Related |
+| --- | --- | --- | --- |
+| Focused checks and reviewer handoff | src/features.ts, src/cli.ts, src/delivery.ts, src/squad.ts, src/remote.ts, skills/agent/build-landing.md, docs/FEATURE-MAP.md | test/features.test.ts | |
+| Accepted revision evidence | src/evidence.ts, src/reviews.ts, src/landing.ts, src/merge.ts, src/pr.ts | test/evidence.test.ts | |
+| Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
