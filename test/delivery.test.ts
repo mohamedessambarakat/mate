@@ -508,6 +508,44 @@ describe('local-only landing', () => {
       cleanup(dir);
     }
   });
+
+  it('lands documentation without a review, but not code hidden behind it in a submodule or in the history', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      const commit = (message: string, files: Record<string, string | null>) => {
+        for (const [f, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(repo, f)), { recursive: true });
+          if (text === null) rmSync(join(repo, f));
+          else writeFileSync(join(repo, f), text);
+          git(repo, 'add', '-A', '--', f);
+        }
+        git(repo, 'commit', '-q', '-m', message);
+      };
+      const link = (sha: string) => git(repo, 'update-index', '--add', '--cacheinfo', `160000,${sha.repeat(40)},vendor`);
+      link('a');
+      commit('vendor', { '.gitmodules': '[submodule "vendor"]\n\tpath = vendor\n\turl = https://github.com/example/vendor\n\tignore = all\n' });
+      mkdirSync(join(repo, 'vendor'), { recursive: true });
+      const build = (id: string, work: () => void): Task => {
+        git(repo, 'checkout', '-q', '-b', `docs/${id}`, 'main');
+        work();
+        const head = git(repo, 'rev-parse', 'HEAD').trim();
+        git(repo, 'checkout', '-q', 'main');
+        const t = { id, project: 'repo', mode: 'local-only', repo, branch: `docs/${id}`, localDoneHead: head } as Task;
+        reviewedLocal(t, env, false);
+        return t;
+      };
+      const before = git(repo, 'rev-parse', 'main').trim();
+      const bump = build('1-bump', () => { link('b'); commit('docs', { 'docs/a.md': 'a' }); });
+      assert.throws(() => mergeLocal(bump, env, true), /independent review/);
+      const hidden = build('2-hidden', () => { commit('code', { 'src/x.js': 'x' }); commit('undo', { 'src/x.js': null }); commit('docs', { 'docs/a.md': 'a' }); });
+      assert.throws(() => mergeLocal(hidden, env, true), /independent review/);
+      assert.equal(git(repo, 'rev-parse', 'main').trim(), before, 'main did not move');
+      assert.match(mergeLocal(build('3-docs', () => commit('docs', { 'docs/a.md': 'a' })), env, true), /merged docs\/3-docs into local main/);
+    } finally {
+      cleanup(dir);
+    }
+  });
 });
 
 it('rejects prose, empty, repeated and fenced criteria on new builds', () => {

@@ -153,6 +153,14 @@ it('compares only the build\'s own changes after a rebase, a merge or no move at
     assert.deepEqual(compared(rebased), ['mine.txt']);
     git(cwd, 'checkout', '-q', main);
     git(cwd, 'merge', '-q', '--ff-only', 'build');
+    // Local-only work lands on the clone's own branch, even when origin's is behind it.
+    git(cwd, 'checkout', '-q', main);
+    git(cwd, 'reset', '-q', '--hard', `${rebased}~1`);
+    git(cwd, 'update-ref', `refs/remotes/origin/${main}`, start);
+    const local = reviewRevision({ repo: cwd, baseSha: start, mode: 'local-only' } as Task, rebased, env).base!;
+    assert.equal(git(cwd, 'diff', '--name-only', local, rebased).trim(), 'mine.txt');
+    git(cwd, 'update-ref', '-d', `refs/remotes/origin/${main}`);
+    git(cwd, 'merge', '-q', '--ff-only', 'build');
     assert.equal(reviewRevision({ repo: cwd, baseSha: start } as Task, rebased, env).base, start, 'landed work still has something to compare');
   } finally {
     cleanup(dir);

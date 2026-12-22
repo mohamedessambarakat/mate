@@ -17,9 +17,10 @@ export const docsOnly = (paths: readonly string[]): boolean =>
 
 /**
  * Every landing needs a passing independent review of its exact head, except documentation, which needs none unless it was
- * marked high risk or a review was asked for. Its evidence is still checked.
+ * marked high risk or a review was asked for. Its evidence is still checked. `history` is what its commits touch: code that was
+ * added and removed again lands in the history, so it is reviewed too.
  */
-export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false): void {
+export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false, history: readonly string[] = []): void {
   const reviews = listTasks(env).filter(r => r.id !== t.id && r.project === t.project && r.reviewOf === t.id && r.reviewHead === head);
   function verdict(role: string) {
     const latest = reviews.filter(r => (r.role ?? 'reviewer') === role).at(-1);
@@ -27,7 +28,7 @@ export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, pa
     if (!['closed', 'done'].includes(latest.status) || !latest.reviewVerdict || latest.reviewVerdict !== reviewResult(latest, latest.summary ?? '')) return 'fail';
     return latest.reviewVerdict;
   }
-  const exempt = !reviews.length && docsOnly(paths) && t.risk !== 'high' && t.risk !== 'irreversible';
+  const exempt = !reviews.length && docsOnly(paths) && (!history.length || docsOnly(history)) && t.risk !== 'high' && t.risk !== 'irreversible';
   const code = exempt ? 'internal' : verdict('reviewer');
   if (code !== 'internal' && code !== 'ui') throw new Error(`Missing or unsuccessful independent review at ${head}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS - UI or PASS - INTERNAL with evidence.`);
   const enduser = verdict('enduser');

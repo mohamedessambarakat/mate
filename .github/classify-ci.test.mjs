@@ -56,7 +56,8 @@ it('classifies real tree diffs using the full matrix for ambiguous or OS-sensiti
     for (const path of ['src/plain.ts', 'src/new.ts', 'test/unit.test.ts']) {
       route('nomac', () => { write('README.md', 'updated'); write(path, 'export const total = 1;'); write('docs/note.md'); }, 'full');
     }
-    for (const source of ['if (process.platform === "win32") run();', "import { spawn } from 'node:child_process';", 'chmodSync(file, 0o755);']) {
+    for (const source of ['if (process.platform === "win32") run();', "import { spawn } from 'node:child_process';", 'fchmodSync(file, 0o755);',
+      "if (platform() !== 'linux') run();", 'import cp from "child_process";', 'spawn(file, args, { detached: true });', '\0 process.platform']) {
       route('full', () => write('src/new.ts', source));
       route('nomac', () => write('test/new.test.ts', source), 'full');
     }

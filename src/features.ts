@@ -79,14 +79,15 @@ function cleanHead(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
 
 /**
  * Where the build's own changes start: its merge base with the default branch once a rebase or merge moved it past the starting
- * commit, so other people's landed work is not reviewed as the build's. The starting commit when that cannot be told.
+ * commit, so other people's landed work is not reviewed as the build's. A local-only build lands on the clone's own default branch, any other on
+ * origin's. The starting commit when that cannot be told.
  */
-function comparisonBase(repo: string | null, start: string, head: string, env: NodeJS.ProcessEnv): string {
+function comparisonBase({ repo, mode }: Task, start: string, head: string, env: NodeJS.ProcessEnv): string {
   const def = repo && defaultBranch(repo);
   if (!def) return start;
   const git = (...args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args], { env });
   const remote = `refs/remotes/origin/${def}`;
-  const ref = git('show-ref', '--verify', '--quiet', remote).status === 0 ? remote : `refs/heads/${def}`;
+  const ref = mode !== 'local-only' && git('show-ref', '--verify', '--quiet', remote).status === 0 ? remote : `refs/heads/${def}`;
   const found = git('merge-base', ref, head);
   const base = found.stdout.trim();
   // A head already on the default branch is its own merge base, which would leave nothing to compare.
@@ -101,7 +102,7 @@ export function reviewRevision(parent: Task | null, head: string, env: NodeJS.Pr
   if (!start || !commitId.test(start)) return {};
   const receipt = parent.affectedReceipt;
   return {
-    base: comparisonBase(parent.repo, start, head, env),
+    base: comparisonBase(parent, start, head, env),
     ...(receipt?.head === head && receipt.base === start && Array.isArray(receipt.tests) ? { tests: receipt.tests.filter(path => safePath.test(path)) } : {}),
   };
 }

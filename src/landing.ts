@@ -394,7 +394,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean):
     // files and every commit are read (merges against each parent), so a secret added and later deleted still refuses: the
     // history lands too.
     const names = (args: string[]): string[] => {
-      const r = real([...args, '--no-renames', '--diff-filter=d', '--name-only', '-z']);
+      const r = real([...args, '--no-renames', '--ignore-submodules=none', '--diff-filter=d', '--name-only', '-z']);
       if (r.status !== 0) throw new Error(`Could not read the files ${branch} changes in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
       return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
     };
@@ -402,10 +402,11 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean):
     // commit that is not a merge, so a secret added and deleted again still refuses, and the conflict resolutions of its merge commits
     // (`--remerge-diff`: a merge's plain diff against main's side would show main's changes as the branch's).
     const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
-    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
+    const history = names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]);
+    const secrets = secretRefusal(branch, names(['diff', before, head]), history, added);
     if (secrets) throw new Error(secrets);
     // Deleted and renamed files count too. Removing a CI workflow can be as risky as changing it.
-    const touched = real(['diff', before, head, '--no-renames', '--name-only', '-z']);
+    const touched = real(['diff', before, head, '--no-renames', '--ignore-submodules=none', '--name-only', '-z']);
     if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
     const paths = touched.stdout.split(/[\0\r\n]+/).filter(Boolean);
     if (selfMerge) {
@@ -413,7 +414,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean):
       const risky = riskyRefusal(branch, t.id, paths, own);
       if (risky) throw new Error(risky);
     }
-    assertReviewed(t, head, env, paths, !selfMerge);
+    assertReviewed(t, head, env, paths, !selfMerge, history);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);
