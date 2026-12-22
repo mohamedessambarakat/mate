@@ -10,7 +10,8 @@ import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
 import { defaultBranch } from './projects.ts';
 import { parsePrUrl, prBindingProblem } from './pr.ts';
-import type { Task } from './tasks.ts';
+import { assertReviewed, reviewResult } from './reviews.ts';
+import { requireTask, type Task } from './tasks.ts';
 
 /** How long a fetch the gates make may take before they decide on the refs they already have. */
 const FETCH_TIMEOUT_MS = 60_000;
@@ -58,6 +59,13 @@ function worktreeHead(t: Task): string {
   return r.stdout.trim();
 }
 
+export function reviewHead(t: Task): string | undefined {
+  const head = t.prHead ?? t.localDoneHead;
+  if (!head || !t.repo || !t.worktree || t.remote) return;
+  if (worktreeHead(t) !== head || dirtyEntries(t).length) return;
+  return head;
+}
+
 /** What a live PR read gives the done gate; null when it could not be read (which does not refuse). */
 export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; headRefName?: string } | null;
 
@@ -76,6 +84,12 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
  * recorded as prHead, the one commit mate merge will merge.
  */
 export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.ProcessEnv = process.env): Partial<Task> {
+  if (t.reviewOf && t.reviewHead) {
+    const parent = requireTask(t.reviewOf, env);
+    const checkout = t.leased ? { ...t, prHead: parent.prHead } : parent;
+    if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
+    return { reviewVerdict: reviewResult(t, note) };
+  }
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
   const claim = classifyDone(t.mode, note);
   if (claim.kind === 'handoff') return {};
@@ -351,7 +365,7 @@ export function localAdded(clone: string, base: string, head: string, need: { me
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
  * branch and moves the default branch together. Returns one line; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge = false): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -388,14 +402,16 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge = false): 
     const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
     const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
+    // Deleted and renamed files count too. Removing a CI workflow can be as risky as changing it.
+    const touched = real(['diff', before, head, '--no-renames', '--name-only', '-z']);
+    if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
+    const paths = touched.stdout.split(/[\0\r\n]+/).filter(Boolean);
     if (selfMerge) {
-      // Deleted and renamed files count too: removing a CI workflow is as risky as changing it.
-      const touched = real(['diff', before, head, '--no-renames', '--name-only', '-z']);
-      if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
       const own = loadProjects(env).find((p) => p.name === t.project)?.riskyPaths;
-      const risky = riskyRefusal(branch, t.id, touched.stdout.split(/[\0\r\n]+/).filter(Boolean), own);
+      const risky = riskyRefusal(branch, t.id, paths, own);
       if (risky) throw new Error(risky);
     }
+    assertReviewed(t, head, env, paths, !selfMerge);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);

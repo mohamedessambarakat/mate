@@ -1,3 +1,4 @@
+import { acceptedHead, reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,7 +67,8 @@ describe('end to end with a fake agent', () => {
       const notYolo = cli(env, ['merge', id]);
       assert.equal(notYolo.code, 1);
       assert.match(notYolo.err, /merges only when the user says "merge it"/);
-      const merged = cli(env, ['merge', id, '--approved']);
+      reviewed(env, id);
+      const merged = cli(env, ['merge', id, '--approved', '--expected-head', acceptedHead(env, id)]);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, /merged feat\/write-the-file into local main/);
       assert.match(merged.out, /Landed: .* is in the local main/);

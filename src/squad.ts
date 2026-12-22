@@ -1,3 +1,4 @@
+import { reviewHead } from './landing.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -131,9 +132,13 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
     const checks = codeReview
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
       : ` Running the app is fine; its build output and installed packages are not your changes.`;
+    if (t.reviewHead) {
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently reproduce each outcome. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For failure use "FAIL - <findings>".`);
+    }
+    const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
     parts.push(
-      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - PASS - <findings> only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
+      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - ${verdict} only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
     );
   }
   const role = roleFor(t, env);
@@ -415,7 +420,12 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (input.review) {
       const parent = requireTask(input.review, env);
       if (parent.status === 'closed' || parent.status === 'closing') throw new Error(`Task ${parent.id} is ${parent.status}; there is nothing left to review`);
-      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id };
+      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: reviewHead(parent) };
+      if (parent.remote && !parent.prHead) throw new Error('Wait for the remote PR ready line before review.');
+      if (parent.prHead && !task.reviewHead && parent.repo) {
+        // The pipeline can push a different commit, or the builder may be remote. Review the accepted commit locally.
+        Object.assign(task, { leased: true, repo: parent.repo, branch: freeBranch(parent.repo, 'review/' + id, new Set(), env), reviewHead: parent.prHead });
+      }
     } else if (input.scratch) {
       task = { ...base, project: 'scratch', scratch: true, ...(input.briefing ? { briefing: true } : {}), cwd: scratchDir(id, env), repo: null, worktree: null, branch: null, baseSha: null };
     } else if (project) {
@@ -496,7 +506,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
           Object.assign(task, { remote: leased.remote, baseSha: leased.baseSha });
           writeFileSync(briefFile(id, env), leased.brief.trim() + '\n');
         } else {
-          const made = leaseWorktree(task.repo, id, task.branch, env);
+          const made = leaseWorktree(task.repo, id, task.branch, env, task.reviewHead);
           Object.assign(task, { worktree: made.worktree, cwd: made.worktree, baseSha: made.baseSha, gitDir: made.gitDir });
         }
       } catch (err) {
@@ -1052,7 +1062,7 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
         }
       }
       // The status file already set the record; the STATUS line only fills in for a turn that filed nothing.
-      if (filedEnds && !report) return { exitCode: null };
+      if (filedEnds && (!report || cur.reviewHead)) return { exitCode: null };
       return { ...reportPatch(report?.status ?? 'done', report?.summary || lastLines(message, 1) || 'The crew member ended its turn without a STATUS line.'), exitCode: null };
     },
     env,
@@ -1186,7 +1196,7 @@ export function stationText(s: Stations, all: Task[]): string {
 /** The delivery lines of `status <id>`: the crew member's latest status word, its declared wait, its inbox, its PR and merge. */
 function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   const lines: string[] = [];
-  if (t.mode) lines.push(`deliver: ${t.mode}${t.localDoneHead ? `   ready head: ${t.localDoneHead.slice(0, 12)}` : ''}`);
+  if (t.mode) lines.push(`deliver: ${t.mode}${t.localDoneHead ? `   ready head: ${t.localDoneHead}` : ''}`);
   const events = readStatus(t.id, env);
   const said = describeStatus(events);
   if (said) lines.push(`said:    ${said}`);
@@ -1195,7 +1205,7 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   const pending = t.remote ? [] : pendingMessages(t.id, env);
   if (pending.length) lines.push(`inbox:   ${pending.length} message${pending.length === 1 ? '' : 's'} not acknowledged (oldest ${pending[0]!.name})`);
   if (t.remote?.pending) lines.push(`inbox:   ${t.remote.pending} message${t.remote.pending === 1 ? '' : 's'} not acknowledged (on ${t.machine})`);
-  if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead.slice(0, 12)}` : ''}`);
+  if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead}` : ''}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})`);
   return lines;
 }

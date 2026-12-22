@@ -1,3 +1,4 @@
+import { reviewedLocal } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -288,16 +289,16 @@ describe('secret-looking files and contents are never landed', () => {
       };
       kinds.forEach(([kind, secret], i) => {
         assert.throws(
-          () => mergeLocal(build(`${i}-kind`, 'notes.txt', `const token = '${secret}';`), env),
+          () => mergeLocal(build(`${i}-kind`, 'notes.txt', `const token = '${secret}';`), env, true),
           (err: Error) => err.message.includes(`notes.txt (${kind})`) && !err.message.includes(secret) && /not waivable, not even with --approved/.test(err.message),
           kind,
         );
       });
       // A secret added and deleted again still sits in the history that lands.
-      assert.throws(() => mergeLocal(build('9-gone', 'gone.txt', kinds[2]![1], true), env), (err: Error) => err.message.includes('gone.txt (GitHub token)'));
+      assert.throws(() => mergeLocal(build('9-gone', 'gone.txt', kinds[2]![1], true), env, true), (err: Error) => err.message.includes('gone.txt (GitHub token)'));
       assert.equal(git(repo, 'rev-parse', 'main').trim(), main, 'main did not move');
       // Prose that only talks about keys lands.
-      assert.match(mergeLocal(build('8-clean', 'notes.txt', 'rotate the AKIA key and the ghp_ token; see -----BEGIN docs'), env), /merged fix\/8-clean into local main/);
+      assert.match(mergeLocal(reviewedLocal(build('8-clean', 'notes.txt', 'rotate the AKIA key and the ghp_ token; see -----BEGIN docs'), env), env, true), /merged fix\/8-clean into local main/);
     } finally {
       cleanup(dir);
     }
@@ -378,7 +379,7 @@ describe('config that makes git run a program through a URL, a work tree or a su
       const elsewhere = join(dir, 'elsewhere');
       mkdirSync(elsewhere);
       git(repo, 'config', 'core.worktree', elsewhere);
-      assert.throws(() => mergeLocal({ id: 'w', project: 'repo', mode: 'local-only', repo, branch: 'fix/w', localDoneHead: head } as Task, env), /core\.worktree/);
+      assert.throws(() => mergeLocal({ id: 'w', project: 'repo', mode: 'local-only', repo, branch: 'fix/w', localDoneHead: head } as Task, env, true), /core\.worktree/);
       assert.equal(existsSync(join(elsewhere, 'new.txt')), false, 'a branch file was written outside the clone');
     } finally {
       cleanup(dir);
@@ -495,7 +496,7 @@ describe('the content scan reads only added lines and only the branch\'s own cha
       git(repo, 'merge', '-q', '--no-edit', 'main');
       const head = git(repo, 'rev-parse', 'HEAD').trim();
       git(repo, 'checkout', '-q', 'main');
-      assert.match(mergeLocal({ id: 'm', project: 'repo', mode: 'local-only', repo, branch: 'fix/m', localDoneHead: head } as Task, env), /merged fix\/m into local main/);
+      assert.match(mergeLocal(reviewedLocal({ id: 'm', project: 'repo', mode: 'local-only', repo, branch: 'fix/m', localDoneHead: head } as Task, env), env, true), /merged fix\/m into local main/);
     } finally {
       cleanup(dir);
     }
@@ -650,7 +651,7 @@ describe('a secret added in a merge commit\'s conflict resolution is found even 
     const { dir, env } = makeHome();
     try {
       const { repo, head, main } = resolvedThenCleaned(dir);
-      assert.throws(() => mergeLocal({ id: 'r', project: 'repo', mode: 'local-only', repo, branch: 'fix/r', localDoneHead: head } as Task, env), (err: Error) => err.message.includes('conf.txt (GitHub token)') && !err.message.includes(token));
+      assert.throws(() => mergeLocal({ id: 'r', project: 'repo', mode: 'local-only', repo, branch: 'fix/r', localDoneHead: head } as Task, env, true), (err: Error) => err.message.includes('conf.txt (GitHub token)') && !err.message.includes(token));
       assert.equal(git(repo, 'rev-parse', 'main').trim(), main, 'main did not move');
     } finally {
       cleanup(dir);
@@ -807,7 +808,7 @@ describe('the secret scan reads files git would call binary', () => {
     return { id: 'b', project: 'repo', mode: 'local-only', repo, branch: 'fix/b', localDoneHead: head } as Task;
   }
 
-  const refuses = (task: Task, env: NodeJS.ProcessEnv, file: string) => assert.throws(() => mergeLocal(task, env), (err: Error) => err.message.includes(`${file} (GitHub token)`), file);
+  const refuses = (task: Task, env: NodeJS.ProcessEnv, file: string) => assert.throws(() => mergeLocal(task, env, true), (err: Error) => err.message.includes(`${file} (GitHub token)`), file);
 
   it('a -diff attribute in .git/info/attributes does not hide a secret', () => {
     const { dir, env } = makeHome();

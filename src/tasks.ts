@@ -56,6 +56,7 @@ export interface RemoteInfo {
 }
 
 export interface Task {
+  verification?: import('./evidence.ts').Verification;
   id: string;
   title: string;
   project: string;
@@ -82,6 +83,8 @@ export interface Task {
   briefing?: boolean;
   /** Set for a reviewer: the task whose folder it reads. */
   reviewOf?: string;
+  reviewHead?: string;
+  reviewVerdict?: 'internal' | 'ui' | 'pass' | 'fail';
   /** Starts only once this task (same project) is closed with a commit, from that commit. */
   after?: string;
   /** The GitHub issue this task came from (spawn --issue). */

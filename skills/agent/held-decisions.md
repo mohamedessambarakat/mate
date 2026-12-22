@@ -17,7 +17,7 @@ Every open question that belongs to the user, found while producing, reading or 
 
 ## Recording their answer
 
-Preserve what they actually said: `mate answer <id> "<their words>"` closes a question-shaped call, and `--release` frees a held work item to proceed. A merge approval is a release (`answer <id> --release` then `mate merge <id> --approved`): cleanup closes the item only after the work lands. When the answer changes what a task must build, add their words to the brief's `## Intent` and steer the crew member. "Later" is an answer too: re-hold with `--until <date>` so the item leaves their live decisions and comes back on that date.
+Preserve what they actually said: `mate answer <id> "<their words>"` closes a question-shaped call, and `--release` frees a held work item to proceed. A merge approval is a release (`answer <id> --release` then `mate merge <id> --approved --expected-head <sha>`): cleanup closes the item only after the work lands. When the answer changes what a task must build, add their words to the brief's `## Intent` and steer the crew member. "Later" is an answer too: re-hold with `--until <date>` so the item leaves their live decisions and comes back on that date.
 
 ## Sequence
 

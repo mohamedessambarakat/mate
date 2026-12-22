@@ -25,5 +25,5 @@ export function riskyRefusal(what: string, id: string, files: readonly string[],
   const found = riskyChanges(files, own);
   if (!found.length) return null;
   const list = found.map((f) => `${f.file} (${f.why})`).join(', ');
-  return `not merging ${what} on my own: it changes ${list}. Changes like these wait for the user's yes; then run mate merge ${id} --approved. Nothing was merged.`;
+  return `not merging ${what} on my own: it changes ${list}. Changes like these wait for the user's yes; then run mate merge ${id} --approved --expected-head <sha>. Nothing was merged.`;
 }

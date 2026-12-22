@@ -1,3 +1,4 @@
+import { reviewedLocal, reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -303,6 +304,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.equal(getTask(id, env)?.merge, undefined, 'nothing was recorded');
       git(repo, 'checkout', '-q', 'main');
       // An example env file and a removed key are fine.
+      reviewed(env, id);
       const merged = cli({ ...env, FAKE_GH_UNKNOWN_READS: '1', FAKE_GH_PR_FILES: files(['.env.example', 'added'], ['id_rsa', 'removed'], ['member-output.txt', 'added']) }, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`verified: .* green at head ${head}, and no secret-looking files in it or any of its commits`));
@@ -418,21 +420,21 @@ describe('local-only landing', () => {
         git(repo, 'checkout', '-q', 'main');
         return { id, project: 'repo', mode: 'local-only', repo, branch: `fix/${id}`, localDoneHead: head } as Task;
       };
-      assert.throws(() => mergeLocal(build('1-key', ['notes.txt', 'keys/id_rsa']), env), /refusing to land fix\/1-key: .*may hold secrets: keys\/id_rsa\. .*not waivable, not even with --approved/);
-      assert.throws(() => mergeLocal(build('2-env', ['app/.env.local'], true), env), /its history contains files that may hold secrets, even where a later commit deletes them: app\/\.env\.local\./);
+      assert.throws(() => mergeLocal(build('1-key', ['notes.txt', 'keys/id_rsa']), env, true), /refusing to land fix\/1-key: .*may hold secrets: keys\/id_rsa\. .*not waivable, not even with --approved/);
+      assert.throws(() => mergeLocal(build('2-env', ['app/.env.local'], true), env, true), /its history contains files that may hold secrets, even where a later commit deletes them: app\/\.env\.local\./);
       // A replace ref that shows an innocent commit in place of the real one hides nothing: the real objects are read.
       const hidden = build('4-hidden', ['keys/id_rsa']);
       const innocent = build('5-innocent', ['notes.txt']).localDoneHead as string;
       git(repo, 'replace', hidden.localDoneHead as string, innocent);
       assert.match(git(repo, 'log', '--name-only', '--format=', `main..${hidden.localDoneHead}`), /notes\.txt/, 'plain git log is fooled');
-      assert.throws(() => mergeLocal(hidden, env), /may hold secrets: keys\/id_rsa\./);
+      assert.throws(() => mergeLocal(hidden, env, true), /may hold secrets: keys\/id_rsa\./);
       git(repo, 'replace', '-d', hidden.localDoneHead as string);
       // A grafts file rewrites history too, so it refuses outright.
       writeFileSync(join(repo, '.git', 'info', 'grafts'), '');
-      assert.throws(() => mergeLocal(build('6-graft', ['notes.txt']), env), /has a grafts file/);
+      assert.throws(() => mergeLocal(build('6-graft', ['notes.txt']), env, true), /has a grafts file/);
       rmSync(join(repo, '.git', 'info', 'grafts'));
       assert.equal(git(repo, 'rev-parse', 'main').trim(), main, 'main did not move');
-      assert.match(mergeLocal(build('3-clean', ['.env.example', 'src/env.ts']), env), /merged fix\/3-clean into local main/);
+      assert.match(mergeLocal(reviewedLocal(build('3-clean', ['.env.example', 'src/env.ts']), env), env, true), /merged fix\/3-clean into local main/);
     } finally {
       cleanup(dir);
     }
