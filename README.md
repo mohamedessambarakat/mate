@@ -100,7 +100,7 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Roles.** A role is a kind of crew member: `designer`, `frontend`, `backend`, `debugger`, `tester`, `reviewer`, `security`, `devops`, `researcher` and `enduser` are built in (`roles/<name>.md`: a description, a default category, the skills to load, a few lines of instructions). `spawn --role designer` puts the role's instructions and notes into the crew member's prompt and, when you named no category, agent or model, uses the role's category. A reviewer (`spawn --review`) is the `reviewer` role, so `hard` by default, unless `--role` names another; whatever its role, a reviewer or a survey changes nothing. An `enduser` is a reviewer that runs the app locally and uses it like a real person, first as a non-technical first-timer and then as someone trying to break it; mate runs one before merging a user-facing feature, and its FAIL blocks the merge. A role file removed or broken later never stops a crew member from starting again: it keeps the role as it was at spawn. Add or replace a role with a file of the same shape in `~/.mate/roles/`. Role notes are what earlier crew members of a role taught mate, one line each: `~/.mate/data/roles/<role>/_general.md` for every project and `<project>.md` for one, curated by mate through `/remember`. Each notes file counts up to 1.5 KB in a prompt (about 30 lines); the digest flags one over it. A big job is several crew members of one role in parallel, each on its own slice; there are no standing specialist sessions.
 
-**Task timing.** Use `mate timing <id>` for locally observed milestones and elapsed seconds since task creation. CI and review can overlap. Validation requests and tagged corrections are separate, and older records may have gaps.
+**Task timing.** Run `mate timing start --routine` when an ordinary build request arrives and pass its token to `mate spawn --request <token>`. Start the timer just before briefing. If briefing is delayed, pass `--defer-brief` at start and record it separately with `mate timing brief <token>`. Use `mate timing wait <token>` / `mate timing resume <token>` for confirmed periods where the user blocks progress. `mate timing <id>` shows both gross and wait-adjusted elapsed time. Use `mate timing outcome <id>` with clean, unknown, reopened, rollback, or user-fix to record observed post-merge outcomes. `mate timing baseline` reports the latest ten explicitly marked routine builds with measurement coverage, interruptions, rework signals and confirmed incidents. Missing outcomes stay unknown. Timing does not contact the forge.
 
 **Builds and delivery.** A build's brief (`data/<id>/brief.md`) is your intent and mate's spec, wrapped by code in an isolation check, the rules, the status protocol, the steering inbox and the definition of done of the build's selected mode, which opens with a fixed `Delivery contract: mode=<mode>` line; spawn refuses a brief whose mode conflicts with the selected delivery policy. `no-mistakes`: the crew member commits, reports a first done (the handoff), then on `mate send <id> --validate` runs the pipeline, which pushes and opens the pull request, and reports `done: PR <url> checks green`. `direct-PR`: it pushes and opens a ready pull request and reports `done: PR <url>`. Independent code review and applicable enduser review can start on that accepted commit while CI runs, each in its own checkout. `local-only`: it commits on its branch and reports `done: ready in branch <branch>`. A done line is gated in code: a pull request line counts only when the head is pushed and the worktree is clean, a local-only line only when the head is the branch itself.
 
@@ -110,7 +110,7 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Supervision.** A zero-token watcher, armed by mate's Stop hook at every turn end while work is open, sleeps on the fleet and wakes mate only for something actionable: a status event, a crew member that stopped responding, a registered check, a pull request whose CI turned red or green or that was merged or closed on GitHub, or a periodic heartbeat. Wakes go through a durable queue that mate drains and acknowledges, so a restart never loses one. The turn-end guard stops a turn from ending blind while work is under way.
 
-**Automatic review.** Every automatic landing needs a separate reviewer on the clean accepted commit. With `categories` in `config.json`, mate gives the review to another model family than the one that built the work, else to another model of the same family, and says which it got. An agent nearly out of usage is passed over, and `--agent` or `--model` still wins. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
+**Automatic review.** Every landing needs a separate reviewer on the clean accepted commit, except one that changes only documentation (`README.md` and the text and images under `docs/`, without the feature map) and is not marked high risk. With `categories` in `config.json`, mate gives the review to another model family than the one that built the work, else to another model of the same family, and says which it got. An agent nearly out of usage is passed over, and `--agent` or `--model` still wins. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
 
 ### Corrections and affected tests
 
@@ -184,7 +184,7 @@ mate: your right hand. Runs the crew.
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
   mate sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   mate note <project> <text>                       add a line to a project's notes (every later crew member gets it)
-  mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
+  mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--request <token>] [--dry-run]
             [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
@@ -199,6 +199,11 @@ mate: your right hand. Runs the crew.
   mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate timing <id>                                 local task milestones and elapsed time
+  mate timing start [--routine] [--defer-brief]    record request and briefing start, print token for spawn --request
+  mate timing brief|wait|resume <token>             record briefing start or confirmed user wait boundaries
+  mate timing outcome <id> clean|unknown|reopened|rollback|user-fix
+                                                    record a confirmed post-merge outcome or leave it unknown
+  mate timing baseline                             latest ten explicitly marked routine builds
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
@@ -209,6 +214,7 @@ mate: your right hand. Runs the crew.
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
   mate report <state> [--key <key>] [--task <id>] <text>
                                                     (crew members; mate passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
+  mate preflight                                   run mapped affected tests now (inside your build worktree)
   mate attach <id>                                 print a crew member's results and follow it while it runs
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
@@ -217,7 +223,7 @@ mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes

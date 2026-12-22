@@ -151,8 +151,8 @@ describe('setup', () => {
 
 describe('risky changes', () => {
   it('dependencies, CI, hooks and deploy files are risky; code and docs are not', () => {
-    const files = ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf', 'src/app.ts', 'README.md', 'docs/package.json.md'];
-    assert.deepEqual(riskyChanges(files).map((r) => r.file), ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf']);
+    const files = ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.github/classify-ci.mjs', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf', 'src/app.ts', 'README.md', 'docs/package.json.md'];
+    assert.deepEqual(riskyChanges(files).map((r) => r.file), ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.github/classify-ci.mjs', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf']);
     const own = riskyChanges(['core/hooks/sync.js', 'core/hooksmith.js', 'installer', 'src/a.ts'], ['core/hooks/', 'installer']);
     assert.deepEqual(own, [{ file: 'core/hooks/sync.js', why: 'marked risky for this project' }, { file: 'installer', why: 'marked risky for this project' }], 'a prefix matches whole folder names only');
   });

@@ -13,8 +13,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Decides how much testing a change needs. docs/ and LICENSE are read by nothing: no test job runs (skipped counts as green).
-  # prompts/, skills/ and README.md are text the tests check, but no OS changes them: one Linux job. Anything else: the full matrix.
+  # Classify the checked-out tree using the classifier from its base revision.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -22,6 +21,7 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       run: ${{ steps.pick.outputs.run }}
       windows: ${{ steps.pick.outputs.windows }}
+      lane: ${{ steps.pick.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,33 +30,35 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          HEAD: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          full='{"os":["ubuntu-latest","macos-latest"],"node":["24"],"include":[{"os":"ubuntu-latest","node":"24.3.0"}]}'
-          linux='{"os":["ubuntu-latest"],"node":["24"]}'
-          # Include both paths on renames. A first push or unknown base tests everything.
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "matrix=$full" >> "$GITHUB_OUTPUT"
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          # The oldest supported Node is the slowest job, so it runs in two shards.
+          ubuntu='{"os":"ubuntu-latest","node":"24","shard":"1/1"}'
+          oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/2"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/2"}'
+          full="{\"include\":[$ubuntu,$oldest,{\"os\":\"macos-latest\",\"node\":\"24\",\"shard\":\"1/1\"}]}"
+          nomac="{\"include\":[$ubuntu,$oldest]}"
+          linux="{\"include\":[$ubuntu]}"
+          # A missing, failed, or unexpected classifier result uses the full matrix.
+          lane=full
+          classifier="$RUNNER_TEMP/classify-ci.mjs"
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:.github/classify-ci.mjs" > "$classifier"; then
+            if result=$(node "$classifier"); then
+              case "$result" in skip|linux|nomac|full) lane="$result" ;; esac
+            fi
           fi
-          echo "$files"
-          code=$(printf '%s\n' "$files" | grep -Ev '^(docs/|LICENSE$)' || true)
-          other=$(printf '%s\n' "$code" | grep -Ev '^(prompts/|skills/|README\.md$)' || true)
-          if [ -z "$code" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "matrix=$linux" >> "$GITHUB_OUTPUT"
-            echo "windows=false" >> "$GITHUB_OUTPUT"
-          elif [ -z "$other" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "matrix=$linux" >> "$GITHUB_OUTPUT"
-            echo "windows=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "matrix=$full" >> "$GITHUB_OUTPUT"
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-          fi
+          case "$lane" in
+            skip)  run=false; matrix="$linux"; windows=false ;;
+            linux) run=true; matrix="$linux"; windows=false ;;
+            nomac) run=true; matrix="$nomac"; windows=true ;;
+            full)  run=true; matrix="$full"; windows=true ;;
+          esac
+          {
+            echo "lane=$lane"
+            echo "run=$run"
+            echo "matrix=$matrix"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
 
   test:
     needs: changes
@@ -72,9 +74,15 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Check CI classification and policy rules
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: node --test .github/classify-ci.test.mjs
+      - name: Check tested content first
+        if: needs.changes.outputs.lane == 'linux'
+        run: node --test test/brand.test.ts test/readme.test.ts
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: node --test --test-shard=${{ matrix.shard }} "test/*.test.ts"
       - name: Install globally and run
         shell: bash
         run: |

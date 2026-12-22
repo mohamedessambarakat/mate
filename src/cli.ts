@@ -2,9 +2,10 @@
 import { runAffectedTests } from './features.ts';
 import { health } from './health.ts';
 import { recordEvidence } from './evidence.ts';
+import { markRequest, recordOutcome, routineBaseline, startRequest } from './turnaround.ts';
 import { timingText } from './timing.ts';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import { recordClaudeUsage, userStatusLine } from './quota.ts';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
@@ -64,7 +65,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
   mate sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   mate note <project> <text>                       add a line to a project's notes (every later crew member gets it)
-  mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
+  mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--request <token>] [--dry-run]
             [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
@@ -79,6 +80,11 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate timing <id>                                 local task milestones and elapsed time
+  mate timing start [--routine] [--defer-brief]    record request and briefing start, print token for spawn --request
+  mate timing brief|wait|resume <token>             record briefing start or confirmed user wait boundaries
+  mate timing outcome <id> clean|unknown|reopened|rollback|user-fix
+                                                    record a confirmed post-merge outcome or leave it unknown
+  mate timing baseline                             latest ten explicitly marked routine builds
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
@@ -89,6 +95,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
   mate report <state> [--key <key>] [--task <id>] <text>
                                                     (crew members; mate passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
+  mate preflight                                   run mapped affected tests now (inside your build worktree)
   mate attach <id>                                 print a crew member's results and follow it while it runs
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
@@ -97,7 +104,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -130,7 +137,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -298,14 +305,17 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return 0;
   }
   // A satellite home (config/satellite.json) is another machine's crew: its crew members report here, and the PC runs everything else.
-  if (isSatellite(env) && !['report', 'help', '--version', 'status', 'timing'].includes(cmd)) {
+  const timingArgs = cmd === 'timing' ? parse(rest, { routine: { type: 'boolean' }, 'defer-brief': { type: 'boolean' } }) : null;
+  const timingWrite = ['start', 'brief', 'wait', 'resume', 'outcome'].includes(timingArgs?.positionals[0] ?? '');
+  if (isSatellite(env) && (timingWrite || !['report', 'preflight', 'help', '--version', 'status', 'timing'].includes(cmd))) {
     throw new Error(`This is a satellite home of another machine's mate: its crew members are started, watched and closed from there, so "${cmd || 'mate'}" does not run here. (mate report and mate status do.)`);
   }
-  const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
+  const managing = timingWrite || MANAGING.has(cmd);
+  const crew = bare || managing ? crewMember(env) : null;
   if (crew) {
     throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only mate can ${bare ? 'start a session' : cmd}. Report back with mate report instead.`);
   }
-  if (MANAGING.has(cmd) && !readOnlyOk(cmd, rest[0])) {
+  if (managing && !readOnlyOk(cmd, rest[0])) {
     // One controlling session per home: another Claude session that does not hold the session lock is read-only.
     const refusal = controlRefusal(env);
     if (refusal) throw new Error(refusal);
@@ -505,6 +515,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         after: { type: 'string' },
         issue: { type: 'string' },
         'brief-file': { type: 'string' },
+        request: { type: 'string' },
         'dry-run': { type: 'boolean' },
         survey: { type: 'boolean' },
         task: { type: 'string' },
@@ -538,6 +549,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           task: values.task as string | undefined,
           category: values.category as string | undefined,
           risk: risks?.[0],
+          requestTiming: values.request as string | undefined,
           ...(values.role !== undefined ? { role: values.role as string } : {}),
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
@@ -556,9 +568,17 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       return 0;
 
     case 'timing': {
-      const { positionals } = parse(rest, {});
-      if (positionals.length !== 1) throw new Error('timing needs one task id');
-      out(timingText(resolveId(positionals[0]!, env), env));
+      const { positionals, values } = timingArgs!;
+      const [action, id, outcome] = positionals;
+      if (action === 'start' && !id) out(startRequest(Boolean(values.routine), env, Boolean(values['defer-brief'])));
+      else {
+        if (values.routine || values['defer-brief']) throw new Error('--routine and --defer-brief apply only to timing start.');
+        if (action === 'baseline' && !id) out(routineBaseline(env));
+        else if ((action === 'brief' || action === 'wait' || action === 'resume') && id && !outcome) out(markRequest(id, action, env));
+        else if (action === 'outcome' && id && outcome && positionals.length === 3) out(recordOutcome(resolveId(id, env), outcome, env));
+        else if (action && !id && !timingWrite) out(timingText(resolveId(action, env), env));
+        else throw new Error('See mate help for timing commands.');
+      }
       return 0;
     }
 
@@ -600,6 +620,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       return 0;
     }
 
+    case 'preflight': {
+      if (rest.length) throw new Error('Usage: mate preflight');
+      if (!env.MATE_TASK) throw new Error('Run mate preflight inside your build worktree.');
+      const build = requireTask(env.MATE_TASK, env);
+      if (!build.mode || !build.worktree || realpathSync(build.worktree) !== realpathSync(process.cwd())) throw new Error('Run mate preflight inside your build worktree.');
+      const tests = runAffectedTests(build.worktree, build.baseSha, env);
+      out(tests.length ? 'Passed affected tests: ' + tests.join(', ') : 'No mapped tests selected.');
+      const receipt = requireTask(build.id, env).affectedReceipt;
+      if (tests.length && receipt) out('Recorded affected test evidence at ' + receipt.head);
+      return 0;
+    }
+
     case 'report': {
       const { values, positionals } = parse(rest, { key: { type: 'string' }, task: { type: 'string' } });
       const [state, ...words] = positionals;
@@ -615,7 +647,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (state === 'done' && env.MATE_TASK) {
         const build = requireTask(id, env);
         if (build.mode && build.worktree) {
-          const tests = runAffectedTests(build.worktree, build.baseSha, env);
+          const tests = runAffectedTests(build.worktree, build.baseSha, env, true);
           if (tests.length) out('Passed affected tests: ' + tests.join(', '));
         }
       }

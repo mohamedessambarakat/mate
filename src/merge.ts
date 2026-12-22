@@ -165,7 +165,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (moved.length) throw new Error(`refusing to merge ${url}: ${moved.join(', ')} while its files were read. Nothing was merged; run the merge again.`);
   if (reviewLine) out.push(reviewLine);
   out.push(`verified: ${url} is open and mergeable, with every unwaived required check reported and every unwaived check green at head ${checks.head}, and no secret-looking files in it or any of its commits`);
-  assertReviewed(t, checks.head, env, landed.touched, by === 'user');
+  assertReviewed(t, checks.head, env, landed.touched, by === 'user', landed.history);
   if (by === 'user' && !opts.expectedHead) throw new Error('Approval requires --expected-head matching the revision the user approved.');
   const merged = mergePinned(url, checks.head, method, cwd, env);
   const after = viewPr(url, cwd, env);

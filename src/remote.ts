@@ -331,7 +331,7 @@ export const progressFile = (id: string, env: NodeJS.ProcessEnv = process.env): 
 
 /** What the satellite's record says, as one string: a change in it is what an import is for. */
 export function signature(s: Task): string {
-  return JSON.stringify([s.status, s.summary ?? null, s.statusSeen ?? 0, s.turnStartedAt ?? null, s.pr ?? null, s.prHead ?? null, s.exitCode ?? null, s.sessionStarted ?? false, s.transcriptPath ?? null]);
+  return JSON.stringify([s.status, s.summary ?? null, s.statusSeen ?? 0, s.turnStartedAt ?? null, s.pr ?? null, s.prHead ?? null, s.exitCode ?? null, s.sessionStarted ?? false, s.transcriptPath ?? null, s.affectedReceipt ?? null]);
 }
 
 const IMPORTABLE: readonly Task['status'][] = ['running', 'verifying', ...FINISHED];
@@ -401,6 +401,7 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
           transcriptPath: sat.transcriptPath ?? null,
           turnStartedAt: sat.turnStartedAt,
           exitCode: sat.exitCode ?? null,
+          affectedReceipt: sat.affectedReceipt,
           ...(newHead && !problem ? { pr: sat.pr, prHead: sat.prHead } : {}),
           ...(sat.pr && !newHead && !cur.pr ? { pr: sat.pr } : {}),
           ...(finished && (changed || refused) ? { seen: false } : {}),

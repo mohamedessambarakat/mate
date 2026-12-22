@@ -5,7 +5,7 @@
  */
 const RISKY: { why: string; re: RegExp }[] = [
   { why: 'dependencies', re: /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|deno\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|Gemfile(\.lock)?|go\.(mod|sum)|Cargo\.(toml|lock)|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile|[^/]+\.csproj|packages\.lock\.json|Podfile(\.lock)?|pubspec\.(yaml|lock)|mix\.(exs|lock))$/i },
-  { why: 'CI', re: /(^|\/)(\.github\/(workflows|actions)\/|\.gitlab-ci\.yml$|\.circleci\/|azure-pipelines\.yml$|Jenkinsfile$|\.buildkite\/)/i },
+  { why: 'CI', re: /(^|\/)(\.github\/|\.gitlab-ci\.yml$|\.circleci\/|azure-pipelines\.yml$|Jenkinsfile$|\.buildkite\/)/i },
   { why: 'hooks', re: /(^|\/)(\.husky\/|\.githooks\/|lefthook\.ya?ml$|\.pre-commit-config\.yaml$|\.claude\/settings(\.local)?\.json$|\.codex\/)/i },
   { why: 'deploy or infrastructure', re: /(^|\/)(Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|compose\.ya?ml|vercel\.json|netlify\.toml|fly\.toml|render\.yaml|app\.yaml|Procfile|wrangler\.toml|serverless\.ya?ml|[^/]+\.tf|terraform\/|k8s\/|kubernetes\/|helm\/|\.platform\/|infra\/)/i },
 ];

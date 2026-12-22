@@ -1,3 +1,4 @@
+import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead } from './landing.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +27,7 @@ import { installHomeSkills } from './skills.ts';
 import { headroom, usageFor } from './quota.ts';
 import { leadHooks } from './supervise.ts';
 import { buildRisk, deliveryMode, parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
+import { reviewRevision } from './features.ts';
 import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
 import { fetchIssue, type Issue } from './github.ts';
@@ -56,6 +58,7 @@ import {
   markSpawning,
   mutateTask,
   freeId,
+  getTask,
   parseStatus,
   promptFile,
   requireTask,
@@ -133,7 +136,12 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
       : ` Running the app is fine; its build output and installed packages are not your changes.`;
     if (t.reviewHead) {
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently reproduce each outcome. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - [correction:short-technical-slug] <findings>". Reuse existing project slugs for the same behavior. For repeat failures check the regression test actually fails before the fix and passes after it.`);
+      const revision = reviewRevision(getTask(t.reviewOf, env), t.reviewHead, env);
+      if (revision.base) parts.push(`Pinned comparison in this checkout: \`git --no-replace-objects diff --no-ext-diff --no-textconv ${revision.base} ${t.reviewHead} --\` (where the build's own changes start, to the accepted commit).`);
+      if (revision.tests?.length) {
+        parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
+      }
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - [correction:short-technical-slug] <findings>". Reuse existing project slugs for the same behavior. For repeat failures check the regression test actually fails before the fix and passes after it.`);
     }
     const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
@@ -228,6 +236,7 @@ export function buildBrief(t: Task, text: string, issueData: string | null, env:
 }
 
 export interface SpawnInput {
+  requestTiming?: string;
   project?: string;
   review?: string;
   /** A scratch crew member: its own folder under the home, no project, no git. */
@@ -308,6 +317,7 @@ function freeBranchFor(project: Project, input: SpawnInput, title: string, env: 
  */
 function claimMember(itemId: string | undefined, title: string, planned: Project | null, input: SpawnInput, started: string | null, env: NodeJS.ProcessEnv): { id: string; branch: string | null } {
   return withLock(lockPath('queue', env), () => {
+    if (input.requestTiming) ensureUnusedRequest(input.requestTiming, env);
     const project = planned ? registeredProject(planned.name, env) : null;
     const branch = project ? freeBranchFor(project, input, title, env) : null;
     let id = itemId ?? freeId(title, env);
@@ -320,9 +330,14 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
         id = freeId(title, env);
       }
     }
-    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, started, ...(input.after ? { after: input.after } : {}) }, env);
+    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, requestTiming: input.requestTiming, started, ...(input.after ? { after: input.after } : {}) }, env);
     return { id, branch };
   });
+}
+
+function ensureUnusedRequest(token: string, env: NodeJS.ProcessEnv): void {
+  const { claims, tasks } = crewNow(env);
+  if (readRequest(token, env)?.task || [...claims, ...tasks].some(t => t.requestTiming === token)) throw new Error('This request token is already linked to a task.');
 }
 
 /** Plan a new crew member. With dryRun, nothing is written: the plan is returned as text, which also proves the agent can be found. */
@@ -375,6 +390,10 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   if (isBuild && !BRANCH_TYPES.includes(input.type ?? '')) throw new Error(`A build needs --type ${BRANCH_TYPES.join('|')}: its branch is named <type>/<title>, as fix/sidebar-alignment`);
   if (!isBuild && input.type !== undefined) throw new Error('--type names a build\'s branch; a review, scratch task or survey has none');
   if (!isBuild && input.risk !== undefined) throw new Error('--risk applies only to builds');
+  if (input.requestTiming !== undefined && (!isBuild || !readRequest(input.requestTiming, env))) {
+    throw new Error('--request requires a build and a request token from mate timing start.');
+  }
+  if (input.requestTiming && opts.dryRun) ensureUnusedRequest(input.requestTiming, env);
   const risk = buildRisk(input.risk);
   const agent = pickAgent(config, dispatched.agent, env);
   // Fails early, before any folder is made, outside herdr-app.
@@ -434,7 +453,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       task = { ...base, project: 'scratch', scratch: true, ...(input.briefing ? { briefing: true } : {}), cwd: scratchDir(id, env), repo: null, worktree: null, branch: null, baseSha: null };
     } else if (project) {
       // The worktree is leased from treehouse's pool when the task starts (spawn, or once the task it follows is closed).
-      task = { ...base, project: project.name, mode, ...(risk ? { risk } : {}), ...(mode === 'direct-PR' && project.mode === 'no-mistakes' ? { riskRouted: true } : {}), cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(machine ? { machine } : {}), ...(dependency ? { after: dependency.id } : {}) };
+      task = { ...base, project: project.name, mode, ...(input.requestTiming ? { requestTiming: input.requestTiming } : {}), ...(risk ? { risk } : {}), ...(mode === 'direct-PR' && project.mode === 'no-mistakes' ? { riskRouted: true } : {}), cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(machine ? { machine } : {}), ...(dependency ? { after: dependency.id } : {}) };
     } else {
       throw new Error('unreachable: a task is a review, a scratch task or a project task');
     }
@@ -528,6 +547,13 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       }
     }
     saveTask(task, env);
+    if (task.requestTiming) {
+      try {
+        linkRequest(task.requestTiming, task.id, env);
+      } catch (err) {
+        text += `\nCould not finalize the request token link: ${(err as Error).message}`;
+      }
+    }
   } catch (err) {
     // A dry run claimed nothing: the id may be another spawn's folder.
     if (!opts.dryRun) abandonSpawn(id, env);
@@ -1211,6 +1237,9 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (pending.length) lines.push(`inbox:   ${pending.length} message${pending.length === 1 ? '' : 's'} not acknowledged (oldest ${pending[0]!.name})`);
   if (t.remote?.pending) lines.push(`inbox:   ${t.remote.pending} message${t.remote.pending === 1 ? '' : 's'} not acknowledged (on ${t.machine})`);
   if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead}` : ''}`);
+  const accepted = t.prHead ?? t.localDoneHead;
+  const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
+  if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})`);
   return lines;
 }

@@ -1,11 +1,13 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertConfigSafe } from './git.ts';
-import { runOrThrow } from './proc.ts';
-import { requireTask, type Task } from './tasks.ts';
+import { run, runOrThrow } from './proc.ts';
+import { defaultBranch } from './projects.ts';
+import { mutateTask, requireTask, type Task } from './tasks.ts';
 
 const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(s => s.trim());
 const values = (cell: string) => cell.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1')).filter(s => s && s !== '-');
+const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const safePath = /^(?:[\w@][\w@.-]*\/)*[\w@][\w@.-]*\/?$/;
 
 export function selectTests(map: string, changed: string[]): string[] {
@@ -55,20 +57,69 @@ export function affectedTests(cwd: string, baseSha?: string | null): string[] {
   const file = 'docs/FEATURE-MAP.md';
   if (!existsSync(join(cwd, file))) return [];
   const map = readFileSync(localFile(cwd, file), 'utf8');
-  if (baseSha && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseSha)) throw new Error('Expected a full base commit id.');
+  if (baseSha && !commitId.test(baseSha)) throw new Error('Expected a full base commit id.');
   assertConfigSafe(['-C', cwd], cwd);
   const git = (...args: string[]) => runOrThrow('git', args, { cwd }).split('\0').filter(Boolean);
   const tracked = git('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseSha ?? 'HEAD', '--');
   return selectTests(map, [...tracked, ...git('ls-files', '--others', '--exclude-standard', '-z')]);
 }
 
-export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): string[] {
+export interface AffectedReceipt {
+  base: string;
+  head: string;
+  tests: string[];
+}
+
+function cleanHead(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  const git = (...args: string[]) => runOrThrow('git', ['--no-replace-objects', ...args], { cwd, env });
+  if (git('status', '--porcelain', '--untracked-files=all').trim()) return;
+  const head = git('rev-parse', '--verify', 'HEAD').trim();
+  if (commitId.test(head)) return head;
+}
+
+/**
+ * Where the build's own changes start: its merge base with the default branch once a rebase or merge moved it past the starting
+ * commit, so other people's landed work is not reviewed as the build's. A local-only build lands on the clone's own default branch, any other on
+ * origin's. The starting commit when that cannot be told.
+ */
+function comparisonBase({ repo, mode }: Task, start: string, head: string, env: NodeJS.ProcessEnv): string {
+  const def = repo && defaultBranch(repo);
+  if (!def) return start;
+  const git = (...args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args], { env });
+  const remote = `refs/remotes/origin/${def}`;
+  const ref = mode !== 'local-only' && git('show-ref', '--verify', '--quiet', remote).status === 0 ? remote : `refs/heads/${def}`;
+  const found = git('merge-base', ref, head);
+  const base = found.stdout.trim();
+  // A head already on the default branch is its own merge base, which would leave nothing to compare.
+  if (found.status !== 0 || !commitId.test(base) || base === head) return start;
+  return git('merge-base', '--is-ancestor', start, base).status === 0 ? base : start;
+}
+
+/** Give the reviewer immutable endpoints and matching test paths, without copying test output or a builder's verdict. */
+export function reviewRevision(parent: Task | null, head: string, env: NodeJS.ProcessEnv = process.env): { base?: string; tests?: string[] } {
+  if (!commitId.test(head)) return {};
+  const start = parent?.baseSha;
+  if (!start || !commitId.test(start)) return {};
+  const receipt = parent.affectedReceipt;
+  return {
+    base: comparisonBase(parent, start, head, env),
+    ...(receipt?.head === head && receipt.base === start && Array.isArray(receipt.tests) ? { tests: receipt.tests.filter(path => safePath.test(path)) } : {}),
+  };
+}
+
+/** With `reuse`, a recorded pass of the same tests at this same clean commit stands, so they are not run twice. */
+export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env, reuse = false): string[] {
   const tests = affectedTests(cwd, baseSha);
   if (!tests.length) return [];
   const task = env.MATE_TASK && requireTask(env.MATE_TASK, env);
   if (!task || !task.mode || !task.worktree || realpathSync(task.worktree) !== realpathSync(cwd) || realpathSync(process.cwd()) !== realpathSync(cwd)) {
     throw new Error('Run mapped tests inside the build crew worktree.');
   }
+  const head = baseSha && baseSha === task.baseSha ? cleanHead(cwd, env) : undefined;
+  const passed = task.affectedReceipt;
+  if (reuse && head && passed?.head === head && passed.base === baseSha && JSON.stringify(passed.tests) === JSON.stringify(tests)) return tests;
+  // Invalidate older proof before running again. A failed or interrupted check cannot leave a previous pass available.
+  if (passed) mutateTask(task.id, () => ({ affectedReceipt: undefined }), env);
   const pkg = JSON.parse(readFileSync(localFile(cwd, 'package.json'), 'utf8'));
   if (!/^node\s+--test(?:\s|$)/.test(pkg.scripts?.test ?? '')) throw new Error('Mapped tests require a node --test project.');
   const index = runOrThrow('git', ['ls-files', '--stage', '-z', '--', ...tests], { cwd });
@@ -81,6 +132,9 @@ export function runAffectedTests(cwd: string, baseSha?: string | null, env: Node
     localFile(cwd, path);
   }
   runOrThrow(process.execPath, ['--test', '--', ...tests], { cwd, env, unset: ['NODE_TEST_CONTEXT'], timeoutMs: 300_000 });
+  if (head && baseSha && cleanHead(cwd, env) === head) {
+    mutateTask(task.id, current => current.baseSha === baseSha ? { affectedReceipt: { base: baseSha, head, tests } } : null, env);
+  }
   return tests;
 }
 

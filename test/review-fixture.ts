@@ -15,12 +15,12 @@ export function acceptedHead(env: NodeJS.ProcessEnv, id: string): string {
   return t.prHead ?? t.localDoneHead ?? '';
 }
 
-export function reviewedLocal(t: Task, env: NodeJS.ProcessEnv): Task {
+export function reviewedLocal(t: Task, env: NodeJS.ProcessEnv, seedReview = true): Task {
   const brief = briefFile(t.id, env);
   mkdirSync(dirname(brief), { recursive: true });
   writeFileSync(brief, 'Check output');
   const now = new Date().toISOString();
   saveTask({ ...t, createdAt: now, updatedAt: now }, env);
-  reviewed(env, t.id);
+  reviewed(env, t.id, seedReview);
   return t;
 }
