@@ -84,6 +84,7 @@ export interface Task {
   /** Set for a reviewer: the task whose folder it reads. */
   reviewOf?: string;
   reviewHead?: string;
+  corrections?: string[];
   reviewVerdict?: 'internal' | 'ui' | 'pass' | 'fail';
   /** Starts only once this task (same project) is closed with a commit, from that commit. */
   after?: string;

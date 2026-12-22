@@ -1,3 +1,4 @@
+import { occurrences } from './corrections.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,13 +38,15 @@ function report(task: Task, env: NodeJS.ProcessEnv): string {
 function summary(tasks: Task[], records: Health, releases: Task[], env: NodeJS.ProcessEnv): string {
   const landed = tasks.filter(t => t.merge);
   const verified = landed.filter(t => t.verification && t.verification.head === t.merge?.head && t.verification.criteria.length && t.verification.criteria.every(c => c.status === 'pass'));
+  const repeated = [...occurrences(tasks)].filter(([,ids]) => ids.size > 1);
   const lines = [
     'Local task history',
     'Merged ' + landed.length + ', with passing evidence ' + verified.length,
     'Recorded reverts ' + records.reverts.length + (landed.length ? ' (' + (100 * records.reverts.length / landed.length).toFixed(1) + '%)' : ''),
     'Escaped regressions ' + records.escaped,
     'Reviews ' + tasks.filter(t => t.reviewOf).length + ', failed ' + tasks.filter(t => t.reviewOf && t.reviewVerdict === 'fail').length,
-    'Repeated corrections ' + records.corrections.filter(c => c.count > 1).length,
+    ...repeated.map(([key,ids]) => 'Across builds ' + key + ' x' + ids.size),
+    'Repeated corrections ' + new Set([...repeated.map(([key]) => key), ...records.corrections.filter(c => c.count > 1).map(c => c.slug)]).size,
     ...records.corrections.map(c => c.slug + ' x' + c.count + ' ' + (c.check ?? 'pending')),
   ];
   const latest = releases.sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];

@@ -107,7 +107,11 @@ describe('issues and pull requests', () => {
       const repo = makeRepo(join(dir, 'repo'));
       cli(env, ['add', repo]);
       const briefFile = join(dir, 'brief.md');
-      writeFileSync(briefFile, "## Intent\nFix the footer link from the issue.\n## mate spec\nOnly touch the footer.\nDone when:\n1. the link works (check: open it)\n");
+      writeFileSync(briefFile, "## Intent\nFix the footer link from the issue.\n## mate spec\nOnly touch the footer.\nDone when:\n- [ ] the link works (check: open it)\n");
+      const rejected = cli(env, ['spawn', '--project', 'repo', '--dry-run'], '## Intent\n- [ ] ignored\n## mate spec\nFix footer');
+      assert.match(rejected.err, /acceptance criterion/);
+      const generated = cli(env, ['spawn', '--project', 'repo', '--issue', '12', '--dry-run']);
+      assert.equal(generated.code, 0, generated.err);
       const spawned = cli(env, ['spawn', '--project', 'repo', '--issue', '12', '--brief-file', briefFile]);
       assert.equal(spawned.code, 0, spawned.err);
       const id = idFrom(spawned.out);

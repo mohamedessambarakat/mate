@@ -1,3 +1,4 @@
+import { correctionKey, regressionInstruction, regressionKeys } from './corrections.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { pidAlive, processStartMs, sleep, withLock } from './fsx.ts';
 import { cliPath, home, lockPath, taskDir } from './paths.ts';
 import { run, type RunOptions, type RunResult } from './proc.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
-import { logFile, requireTask, type RemoteInfo, type Task } from './tasks.ts';
+import { logFile, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
 import { remoteInboxPut, syncRemote } from './remote.ts';
 import { HC_ROUTING_ENV, HERDR_TIMEOUT_MS, terminalBackend, type BackendName, type Runner } from './terminal.ts';
 
@@ -324,6 +325,11 @@ export function sendMessage(
   syncRemote(env, Date.now(), id);
   let t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}: there is nobody to steer`);
+  const key = t.mode && correctionKey(message);
+  if (key) {
+    t = mutateTask(id, cur => ({ corrections: [...new Set([...(cur.corrections ?? []), key])] }), env);
+    if (regressionKeys(t, env).includes(key)) message += '\n' + regressionInstruction(key);
+  }
   let file: string;
   const out: string[] = [];
   if (t.remote) {

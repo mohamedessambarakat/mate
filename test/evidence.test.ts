@@ -13,7 +13,7 @@ it('accepts only evidence for the accepted revision and every requested outcome'
     claimTaskDir(id,env);
     saveTask({id,mode:'direct-PR',prHead:head} as Task,env);
     mkdirSync(dirname(briefFile(id,env)),{recursive:true});
-    writeFileSync(briefFile(id,env),'## mate spec\n- [ ] checkout\n- [ ] refund');
+    writeFileSync(briefFile(id,env),'## Intent\n- [ ] user note\n## mate spec\n~~~~text\n- [ ] issue data\n~~~\n- [ ] still quoted\n~~~~\n- [ ] checkout\n- [ ] refund');
     const row = {criterion:'checkout',expected:'80',observed:'80',evidence:'checkout.spec.ts',status:'pass'};
     const submit = (criteria:unknown[],revision=head) => cli(env,['verify',id],JSON.stringify({head:revision,risk:'normal',criteria}));
     assert.match(submit([row]).err,/missing criterion/);

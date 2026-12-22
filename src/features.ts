@@ -1,0 +1,103 @@
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { assertConfigSafe } from './git.ts';
+import { runOrThrow } from './proc.ts';
+import { requireTask, type Task } from './tasks.ts';
+
+const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(s => s.trim());
+const values = (cell: string) => cell.split(',').map(s => s.trim().replace(/^`(.*)`$/, '$1')).filter(s => s && s !== '-');
+const safePath = /^(?:[\w@][\w@.-]*\/)*[\w@][\w@.-]*\/?$/;
+
+export function selectTests(map: string, changed: string[]): string[] {
+  const lines = map.split(/\r?\n/);
+  const features = new Map<string, { files: string[]; tests: string[]; related: string[] }>();
+  for (let i = 0; i < lines.length - 1; i++) {
+    const header = cells(lines[i]!).map(s => s.toLowerCase());
+    if (!['feature', 'files', 'tests', 'related'].every(name => header.includes(name))) continue;
+    if (!cells(lines[i + 1]!).every(cell => /^:?-+:?$/.test(cell))) continue;
+    i++;
+    while (lines[i + 1]?.includes('|')) {
+      const row = cells(lines[++i]!);
+      const get = (key: string) => row[header.indexOf(key)] ?? '';
+      const name = get('feature').toLowerCase();
+      if (!name || features.has(name)) throw new Error('Missing or duplicate feature name in docs/FEATURE-MAP.md');
+      const files = values(get('files'));
+      const tests = values(get('tests'));
+      if (!files.length || files.some(f => !safePath.test(f))) throw new Error('Invalid feature file path in docs/FEATURE-MAP.md');
+      if (!tests.length || tests.some(t => !safePath.test(t) || !/\.(?:spec|test)\.[cm]?[jt]s$/.test(t))) {
+        throw new Error('Invalid feature test path in docs/FEATURE-MAP.md');
+      }
+      features.set(name, { files, tests, related: values(get('related').toLowerCase()) });
+    }
+  }
+  const direct = new Set<string>();
+  for (const [name, feature] of features) {
+    if (feature.related.some(other => !features.has(other))) throw new Error('Unknown related feature in docs/FEATURE-MAP.md');
+    if (changed.some(path => feature.tests.includes(path) || feature.files.some(f => f.endsWith('/') ? path.startsWith(f) : path === f))) direct.add(name);
+  }
+  const selected = new Set(direct);
+  for (const [name, feature] of features) {
+    for (const other of feature.related) {
+      if (direct.has(name)) selected.add(other);
+      if (direct.has(other)) selected.add(name);
+    }
+  }
+  return [...new Set([...selected].flatMap(name => features.get(name)!.tests))].sort();
+}
+
+function localFile(cwd: string, file: string): string {
+  const path = realpathSync(join(cwd, file));
+  if (path !== join(realpathSync(cwd), file) || !statSync(path).isFile()) throw new Error('Expected a regular file inside the worktree: ' + file);
+  return path;
+}
+
+export function affectedTests(cwd: string, baseSha?: string | null): string[] {
+  const file = 'docs/FEATURE-MAP.md';
+  if (!existsSync(join(cwd, file))) return [];
+  const map = readFileSync(localFile(cwd, file), 'utf8');
+  if (baseSha && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseSha)) throw new Error('Expected a full base commit id.');
+  assertConfigSafe(['-C', cwd], cwd);
+  const git = (...args: string[]) => runOrThrow('git', args, { cwd }).split('\0').filter(Boolean);
+  const tracked = git('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseSha ?? 'HEAD', '--');
+  return selectTests(map, [...tracked, ...git('ls-files', '--others', '--exclude-standard', '-z')]);
+}
+
+export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): string[] {
+  const tests = affectedTests(cwd, baseSha);
+  if (!tests.length) return [];
+  const task = env.MATE_TASK && requireTask(env.MATE_TASK, env);
+  if (!task || !task.mode || !task.worktree || realpathSync(task.worktree) !== realpathSync(cwd) || realpathSync(process.cwd()) !== realpathSync(cwd)) {
+    throw new Error('Run mapped tests inside the build crew worktree.');
+  }
+  const pkg = JSON.parse(readFileSync(localFile(cwd, 'package.json'), 'utf8'));
+  if (!/^node\s+--test(?:\s|$)/.test(pkg.scripts?.test ?? '')) throw new Error('Mapped tests require a node --test project.');
+  const index = runOrThrow('git', ['ls-files', '--stage', '-z', '--', ...tests], { cwd });
+  const tracked = new Set(index.split('\0').flatMap(entry => {
+    const match = /^100(?:644|755) [a-f0-9]+ 0\t(.+)$/.exec(entry);
+    return match ? [match[1]] : [];
+  }));
+  for (const path of tests) {
+    if (!tracked.has(path)) throw new Error('Expected a tracked regular test file: ' + path);
+    localFile(cwd, path);
+  }
+  runOrThrow(process.execPath, ['--test', '--', ...tests], { cwd, env, unset: ['NODE_TEST_CONTEXT'], timeoutMs: 300_000 });
+  return tests;
+}
+
+/** Landing reads committed data only. It never invokes a test runner in the lead. */
+export function checkFeatureEvidence(build: Task, head: string, paths: string[], env: NodeJS.ProcessEnv) {
+  const { repo, baseSha } = build;
+  if (!repo) throw new Error('Missing clone for feature verification.');
+  assertConfigSafe(['-C', repo], repo, repo, env);
+  const git = (...args: string[]) => runOrThrow('git', ['--no-replace-objects', ...args], { cwd: repo, env });
+  const file = 'docs/FEATURE-MAP.md';
+  if (!git('ls-tree', head, '--', file)) return;
+  const map = git('show', head + ':' + file);
+  const diff = baseSha ? git('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseSha, head, '--').split('\0') : [];
+  for (const path of selectTests(map, [...paths, ...diff])) {
+    if (!/^100(?:644|755) blob /.test(git('ls-tree', head, '--', path))) throw new Error('Missing tracked feature test: ' + path);
+    if (!build.verification?.criteria.some(row => row.criterion === 'Affected: ' + path && row.status === 'pass')) {
+      throw new Error('Verify this test on the accepted revision and add a passing criterion: Affected: ' + path);
+    }
+  }
+}
