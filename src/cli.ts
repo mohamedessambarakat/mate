@@ -2,6 +2,7 @@
 import { runAffectedTests } from './features.ts';
 import { health } from './health.ts';
 import { recordEvidence } from './evidence.ts';
+import { timingText } from './timing.ts';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -50,7 +51,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     agent, model and effort (run again to change them; --yes takes the defaults)
   mate install-skill [<agent>] [--remove]          add your agent CLIs to config.json and write mate's commands into the home
   mate brief [--agent <name>]                      print mate's instructions and the briefing (what /mate runs; only inside a session mate started)
-  mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
+  mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--risk-based | --no-risk-based] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
             [--machine <hc machine>] [--risky-path <path prefix>]... [--release-check <merges>] [--slowdown-limit <percent>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
@@ -69,7 +70,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--category simple|normal|hard|premium] [--role <name>] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
+            [--category simple|normal|hard|premium] [--risk low|normal|high|irreversible] [--role <name>] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
                                                     --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
                                                     --role gives the crew member a role's instructions and notes, and its category when none is named
                                                     (mate dispatch lists the roles; a reviewer is one by default);
@@ -77,6 +78,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
+  mate timing <id>                                 local task milestones and elapsed time
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
@@ -128,7 +130,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -296,7 +298,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return 0;
   }
   // A satellite home (config/satellite.json) is another machine's crew: its crew members report here, and the PC runs everything else.
-  if (isSatellite(env) && !['report', 'help', '--version', 'status'].includes(cmd)) {
+  if (isSatellite(env) && !['report', 'help', '--version', 'status', 'timing'].includes(cmd)) {
     throw new Error(`This is a satellite home of another machine's mate: its crew members are started, watched and closed from there, so "${cmd || 'mate'}" does not run here. (mate report and mate status do.)`);
   }
   const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
@@ -381,6 +383,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const { values, positionals } = parse(rest, {
         name: { type: 'string' },
         mode: { type: 'string' },
+        'risk-based': { type: 'boolean' },
+        'no-risk-based': { type: 'boolean' },
         yolo: { type: 'boolean' },
         'no-yolo': { type: 'boolean' },
         'no-ci': { type: 'boolean' },
@@ -397,6 +401,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'slowdown-limit': { type: 'string' },
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: mate add <git url or path>');
+      if (values['risk-based'] && values['no-risk-based']) throw new Error('--risk-based and --no-risk-based contradict each other');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
       if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
       if (values['trust-hooks'] && values['no-trust-hooks']) throw new Error('--trust-hooks and --no-trust-hooks contradict each other');
@@ -412,6 +417,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         {
           name: values.name as string | undefined,
           mode: values.mode as string | undefined,
+          riskBased: values['risk-based'] ? true : values['no-risk-based'] ? false : undefined,
           yolo: values.yolo ? true : values['no-yolo'] ? false : undefined,
           noCi: values['no-ci'] ? true : values.ci ? false : undefined,
           trustHooks: values['trust-hooks'] ? true : values['no-trust-hooks'] ? false : undefined,
@@ -427,7 +433,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (mate merges green, reviewed work itself; risky changes still ask)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself; risky changes still ask)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
       if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own mate there)`);
       if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the user confirmed them)');
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
@@ -477,7 +483,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           p.releaseCheck ? `release check: every ${p.releaseCheck} merges` : '',
           p.slowdownLimit ? `slowdown limit: ${p.slowdownLimit}%` : '',
         ].filter(Boolean);
-        out([`${p.name}  [${p.mode}${p.yolo ? ' +yolo' : ''}]  ${p.path}  (${state}, from ${p.source})`, ...extra.map((l) => `    ${l}`)].join('\n'));
+        out([`${p.name}  [${p.mode}${p.riskBased ? ', risk-based' : ''}${p.yolo ? ' +yolo' : ''}]  ${p.path}  (${state}, from ${p.source})`, ...extra.map((l) => `    ${l}`)].join('\n'));
       }
       return 0;
     }
@@ -503,12 +509,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         survey: { type: 'boolean' },
         task: { type: 'string' },
         category: { type: 'string' },
+        risk: { type: 'string', multiple: true },
         role: { type: 'string' },
         model: { type: 'string' },
         effort: { type: 'string' },
         'approved-max': { type: 'boolean' },
         on: { type: 'string' },
       });
+      const risks = values.risk as string[] | undefined;
+      if (risks && new Set(risks).size > 1) throw new Error('Conflicting --risk values.');
       const file = values['brief-file'] as string | undefined;
       const issue = values.issue === undefined ? undefined : Number(values.issue);
       if (issue !== undefined && !/^\d+$/.test(values.issue as string)) throw new Error('--issue takes an issue number');
@@ -528,6 +537,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(values.survey ? { kind: 'survey' as const } : {}),
           task: values.task as string | undefined,
           category: values.category as string | undefined,
+          risk: risks?.[0],
           ...(values.role !== undefined ? { role: values.role as string } : {}),
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
@@ -544,6 +554,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'health':
       out(health(rest, env));
       return 0;
+
+    case 'timing': {
+      const { positionals } = parse(rest, {});
+      if (positionals.length !== 1) throw new Error('timing needs one task id');
+      out(timingText(resolveId(positionals[0]!, env), env));
+      return 0;
+    }
 
     case 'status': {
       const { positionals } = parse(rest, {});
@@ -569,7 +586,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const file = values.file as string | undefined;
       if (values.validate && (file || words.length)) throw new Error('--validate is the whole message: give no other text');
       const message = values.validate ? VALIDATE_MESSAGE : file && file !== '-' ? readFileSync(file, 'utf8') : words.length ? words.join(' ') : readStdin('message');
-      for (const line of sendMessage(resolveId(id, env), message, { resolveKeys: values['resolve-key'] as string[] | undefined }, env)) out(line);
+      for (const line of sendMessage(resolveId(id, env), message, { validation: Boolean(values.validate), resolveKeys: values['resolve-key'] as string[] | undefined }, env)) out(line);
       return 0;
     }
 

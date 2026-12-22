@@ -83,6 +83,8 @@ export interface Project {
   /** mate's clone: projects/<name> under the home. Read-only to mate except through the guarded sync (see sync.ts). */
   path: string;
   mode: DeliveryMode;
+  /** Opt in to direct PRs for explicitly low or normal risk builds. */
+  riskBased?: boolean;
   yolo: boolean;
   /** The project has no CI: a PR with no check reported may then merge. Off by default, an empty check list is not green. */
   noCi?: boolean;
@@ -280,6 +282,8 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     if (typeof p.source !== 'string' || !p.source.trim()) throw bad('needs a "source" (the URL or path its clone was made from)');
     const mode = p.mode ?? DEFAULT_MODE;
     if (!DELIVERY_MODES.includes(mode)) throw bad(`"mode" must be one of ${DELIVERY_MODES.join(', ')}`);
+    if (p.riskBased !== undefined && typeof p.riskBased !== 'boolean') throw bad('"riskBased" must be true or false');
+    if (p.riskBased && mode !== 'no-mistakes') throw bad('"riskBased" requires mode no-mistakes');
     if (p.yolo !== undefined && typeof p.yolo !== 'boolean') throw bad('"yolo" must be true or false');
     if (p.live !== undefined && (typeof p.live !== 'string' || !isAbsolute(p.live))) throw bad('"live" must be an absolute folder path');
     if (p.noCi !== undefined && typeof p.noCi !== 'boolean') throw bad('"noCi" must be true or false');
@@ -300,6 +304,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       source: p.source,
       path: clonePath(p.name, env),
       mode,
+      ...(p.riskBased ? { riskBased: true } : {}),
       yolo: p.yolo ?? false,
       ...(p.noCi ? { noCi: true } : {}),
       ...(p.trustHooks ? { trustHooks: true } : {}),
@@ -364,10 +369,10 @@ export function remoteDeliveryProblem(p: Pick<Project, 'name' | 'mode' | 'source
 }
 
 /** A registered project's delivery posture, or the default for an unregistered one (`warning` says so). */
-export function projectPosture(name: string, env: NodeJS.ProcessEnv = process.env): { mode: DeliveryMode; yolo: boolean; warning?: string } {
+export function projectPosture(name: string, env: NodeJS.ProcessEnv = process.env): { mode: DeliveryMode; riskBased?: boolean; yolo: boolean; warning?: string } {
   const p = loadProjects(env).find((x) => x.name === name);
   if (!p) return { mode: DEFAULT_MODE, yolo: false, warning: `project "${name}" is not registered; defaulting to ${DEFAULT_MODE}, yolo off` };
-  return { mode: p.mode, yolo: p.yolo };
+  return { mode: p.mode, ...(p.riskBased ? { riskBased: true } : {}), yolo: p.yolo };
 }
 
 /** Add a line to a project's notes (the hard rules every later crew member gets). */

@@ -14,6 +14,40 @@ import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, gi
 
 const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n- [ ] output\n";
 
+describe('risk-based delivery', () => {
+  it('adopts and disables risk-based delivery without changing fixed modes or unclassified work', () => {
+    const { dir, env } = makeHome();
+    try {
+      const source = makeRepo(join(dir, 'repo'));
+      const add = (...opts: string[]) => cli(env, ['add', source, '--name', 'repo', ...opts]);
+      const preview = (opts: string[], brief = BRIEF) => cli(env, ['spawn', '--project', 'repo', '--dry-run', ...opts], brief);
+      const expectMode = (mode: string, opts: string[] = [], brief = BRIEF) => {
+        const result = preview(opts, brief);
+        assert.equal(result.code, 0, result.err);
+        assert.ok(result.out.includes('deliver: ' + mode), result.out);
+      };
+      assert.equal(add().code, 0);
+      expectMode('no-mistakes', ['--risk', 'low']);
+      assert.equal(add('--risk-based').code, 0);
+      for (const risk of ['low', 'normal']) expectMode('direct-PR', ['--risk', risk]);
+      for (const risk of ['high', 'irreversible']) expectMode('no-mistakes', ['--risk', risk]);
+      expectMode('no-mistakes');
+      expectMode('no-mistakes', ['--risk', 'low'], BRIEF + 'Delivery contract: mode=no-mistakes\n');
+      assert.match(preview(['--risk', 'high'], BRIEF + 'Delivery contract: mode=direct-PR\n').err, /resolves to no-mistakes/);
+      assert.match(preview(['--risk', 'unknown']).err, /--risk must be one of/);
+      assert.match(preview(['--risk', 'high', '--risk', 'normal']).err, /Conflicting --risk/);
+      assert.match(add('--mode', 'local-only').err, /requires --mode no-mistakes/);
+      assert.match(add('--risk-based', '--no-risk-based').err, /contradict/);
+      assert.equal(add('--no-risk-based', '--mode', 'local-only').code, 0);
+      expectMode('local-only', ['--risk', 'low']);
+      assert.equal(add('--mode', 'direct-PR').code, 0);
+      expectMode('direct-PR');
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
 describe('brief scaffold', () => {
   it('splits the two sections, refusing a missing one, text outside them, a placeholder and an addressed intent', () => {
     assert.deepEqual(parseBriefInput(BRIEF), { title: 'Write the file', intent: 'write the member output file', spec: 'Keep it to one file.\n- [ ] output' });
@@ -227,11 +261,11 @@ describe('direct-PR delivery, merge and cleanup', () => {
       git(dir, 'clone', '-q', bare, live);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50' };
       const source = githubSource(bare);
-      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--no-yolo', '--live', live]).code, 0);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--risk-based', '--no-yolo', '--live', live]).code, 0);
       const clone = cloneOf(env, 'repo');
 
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
-      const unpushed = idFrom(cli(env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
+      const unpushed = idFrom(cli(env, ['spawn', '--project', 'repo', '--risk', 'normal'], 'Title: Unpushed\nMODE:nopush').out);
       const refused = await waitFor(unpushed, env, ['done', 'blocked', 'failed']);
       if (refused.status !== 'blocked') assert.fail(`${unpushed} is ${refused.status}, not blocked: ${refused.summary}\n--- its output.log ---\n${readFileSync(taskFilePath(env, unpushed, 'output.log'), 'utf8').slice(-1500)}`);
       assert.match(refused.summary ?? '', /done refused: your HEAD \w+ exists only in this copy, not on any remote branch/);
@@ -239,8 +273,9 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.match(cli(env, ['close', unpushed]).err, /has not landed/);
       assert.equal(cli(env, ['close', unpushed, '--force']).code, 0);
 
-      const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const id = idFrom(cli(env, ['spawn', '--project', 'repo', '--risk', 'normal'], BRIEF).out);
       const done = await waitFor(id, env, ['done', 'blocked', 'failed']);
+      assert.equal(done.mode, 'direct-PR');
       assert.equal(done.status, 'done', done.summary);
       assert.equal(done.pr, 'https://github.com/example/repo/pull/7');
       const head = git(clone, 'rev-parse', branchOf(env, id)).trim();
@@ -305,6 +340,18 @@ describe('direct-PR delivery, merge and cleanup', () => {
       git(repo, 'checkout', '-q', 'main');
       // An example env file and a removed key are fine.
       reviewed(env, id);
+      const risky = cli({ ...env, FAKE_GH_PR_FILES: files(['package.json', 'modified']) }, ['merge', id, '--approved', '--expected-head', head]);
+      assert.match(risky.err, /touched risky paths.*Redispatch as a no-mistakes build/);
+      const checked = getTask(id, env)?.verification;
+      assert.ok(checked);
+      const highImpact = cli(env, ['verify', id], JSON.stringify({ ...checked, risk: 'high' }));
+      assert.equal(highImpact.code, 0, highImpact.err);
+      assert.match(cli(env, ['merge', id, '--approved', '--expected-head', head]).err, /high-impact work.*Redispatch as a no-mistakes build/);
+      const downgraded = cli(env, ['verify', id], JSON.stringify(checked));
+      assert.match(downgraded.err, /cannot be lowered/);
+      // Reset the fixture to the original normal-risk scenario for the successful merge below.
+      reviewed(env, id);
+      assert.ok(!ghCalls(gh.log).some(c => c.args[1] === 'merge'));
       const merged = cli({ ...env, FAKE_GH_UNKNOWN_READS: '1', FAKE_GH_PR_FILES: files(['.env.example', 'added'], ['id_rsa', 'removed'], ['member-output.txt', 'added']) }, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`verified: .* green at head ${head}, and no secret-looking files in it or any of its commits`));
@@ -379,6 +426,26 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const run = { __typename: 'CheckRun', name: 'test', startedAt: '2026-11-22T10:00:00Z' };
       writeFileSync(prFile, JSON.stringify(prState(head, { statusCheckRollup: [{ ...run, status: 'IN_PROGRESS' }] })));
       assert.deepEqual(prWakes(), [], 'CI still running wakes nobody');
+      const review = idFrom(cli(env, ['spawn', '--review', id], 'Check the accepted change. MODE:hold').out);
+      const enduser = idFrom(cli(env, ['spawn', '--review', id, '--role', 'enduser'], 'Use the changed feature. MODE:hold').out);
+      const reviewTask = await waitFor(review, env, ['running']);
+      const enduserTask = await waitFor(enduser, env, ['running']);
+      assert.equal(reviewTask?.reviewHead, head);
+      assert.equal(enduserTask?.reviewHead, head);
+      assert.notEqual(reviewTask?.cwd, enduserTask?.cwd);
+      assert.notEqual(reviewTask?.cwd, getTask(id, env)?.cwd);
+      assert.equal(git(reviewTask!.cwd, 'rev-parse', 'HEAD').trim(), head);
+      assert.equal(git(enduserTask!.cwd, 'rev-parse', 'HEAD').trim(), head);
+      const earlyMerge = cli(env, ['merge', id, '--approved', '--expected-head', head]);
+      assert.notEqual(earlyMerge.code, 0);
+      assert.match(earlyMerge.err, /pending|running|not green/i);
+      releaseHeld(env);
+      for (const reviewer of [review, enduser]) {
+        await waitFor(reviewer, env, ['done', 'failed']);
+        const closed = cli(env, ['close', reviewer]);
+        assert.equal(closed.code, 0, closed.err);
+      }
+
       writeFileSync(prFile, JSON.stringify(prState(head, { statusCheckRollup: [{ ...run, status: 'COMPLETED', conclusion: 'FAILURE' }] })));
       assert.match(prWakes()[0] ?? '', new RegExp(`^check: ${id} PR https://github.com/example/repo/pull/7: open, CI red \\(test\\)`));
       assert.deepEqual(prWakes(), [], 'the same red state wakes once');
@@ -394,6 +461,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.deepEqual(prWakes(), [], 'a closed task is no longer read');
     } finally {
       delete process.env.FAKE_GH_PR;
+      releaseHeld(base);
       cleanup(dir);
     }
   });

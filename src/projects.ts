@@ -10,6 +10,7 @@ import { crewNow } from './tasks.ts';
 export interface ProjectFields {
   name?: string;
   mode?: string;
+  riskBased?: boolean;
   yolo?: boolean;
   /** The project has no CI (see Project.noCi). */
   noCi?: boolean;
@@ -111,14 +112,17 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
   const src = normalizeSource(source);
   const name = opts.name ?? nameFromSource(src);
   if (!validProjectName(name)) throw new Error(`"${name}" is not a valid project name (letters, digits, . _ -); pick one with --name`);
-  const mode = checkMode(opts.mode);
+  const requestedMode = checkMode(opts.mode);
   const live = checkLive(opts.live);
   if (opts.machine && !MACHINE_RE.test(opts.machine)) throw new Error(`--machine "${opts.machine}" is not a machine name (see hc machine ls); --machine "" clears it`);
   const projects = loadProjects(env);
   const old = projects.find((p) => p.name === name);
   if (old && !sameSource(old.source, src)) throw new Error(`A project named "${name}" already exists, cloned from ${old.source}; pick another name with --name`);
+  const mode = requestedMode ?? old?.mode ?? DEFAULT_MODE;
+  const riskBased = opts.riskBased ?? old?.riskBased;
+  if (riskBased && mode !== 'no-mistakes') throw new Error('Risk-based delivery requires --mode no-mistakes. Use --no-risk-based to select another mode.');
   const machine = opts.machine === '' ? undefined : (opts.machine ?? old?.machine);
-  const remoteProblem = machine ? remoteDeliveryProblem({ name, mode: mode ?? old?.mode ?? DEFAULT_MODE, source: src }, machine) : null;
+  const remoteProblem = machine ? remoteDeliveryProblem({ name, mode, source: src }, machine) : null;
   if (remoteProblem) throw new Error(`--machine ${machine}: ${remoteProblem}`);
   const dest = clonePath(name, env);
   let cloned = false;
@@ -135,7 +139,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     name,
     source: src,
     path: dest,
-    mode: mode ?? old?.mode ?? DEFAULT_MODE,
+    mode,
+    ...(riskBased ? { riskBased: true } : {}),
     yolo: opts.yolo ?? old?.yolo ?? true,
     ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
     ...((opts.trustHooks ?? old?.trustHooks) ? { trustHooks: true } : {}),

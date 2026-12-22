@@ -1,5 +1,6 @@
 import { assertReviewed } from './reviews.ts';
-import { riskyRefusal } from './risky.ts';
+import { recordGreenChecks } from './timing.ts';
+import { riskyChanges, riskyRefusal } from './risky.ts';
 import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
@@ -7,7 +8,7 @@ import { sleep, sleepSync } from './fsx.ts';
 import { dueReleaseCheck } from './health.ts';
 import { branchSha, secretRefusal } from './git.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote } from './landing.ts';
-import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
+import { describePr, mergePinned, parsePrUrl, prBindingProblem, observedPrChecks, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { defaultBranch } from './projects.ts';
 import { syncProject } from './sync.ts';
@@ -119,6 +120,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const pending = checks.unknownOnly ? ' (GitHub is still computing mergeability: run the merge again shortly)' : '';
     throw new Error(`refusing to merge ${url}${pending}:\n${checks.refusals.map((r) => `  - ${r}`).join('\n')}`);
   }
+  if (observedPrChecks(view).green) recordGreenChecks(t, checks.head, env);
   // Approval for a risky path does not authorize a missing pipeline review.
   let reviewLine: string | null = null;
   if (t.mode === 'no-mistakes' && !opts.waivePipeline) {
@@ -144,6 +146,12 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   }
   const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
+  if (t.riskRouted) {
+    const risky = riskyChanges([...new Set([...landed.touched, ...landed.history])], p.riskyPaths);
+    if (risky.length) {
+      throw new Error(`${id} touched risky paths after it was routed to direct-PR: ${risky.map(({ file }) => file).join(', ')}. Redispatch as a no-mistakes build and review its accepted revision. Nothing was merged.`);
+    }
+  }
   if (by === 'yolo') {
     const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths);
     if (risky) throw new Error(risky);
@@ -219,6 +227,7 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
   for (;;) {
     const view = viewPr(url, cwd, env);
     const line = describePr(view);
+    if (observedPrChecks(view).green) t = recordGreenChecks(t, view.headRefOid, env);
     if (view.state.toUpperCase() === 'MERGED') return [`${url}: merged`, ...forgeMerged(id, url, view, env)];
     if (view.state.toUpperCase() === 'CLOSED') return [`${url}: closed without merging. The work is not landed; the worktree stays until the user decides.`];
     if (/CI red/.test(line) || Date.now() >= end) return [`${url}: ${line}`];
@@ -253,6 +262,7 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   if (state === 'CLOSED') return { sig: 'closed', line: `${t.pr}: closed without merging. The work is not landed; the worktree stays until the user decides.` };
   const line = describePr(view);
   const head = view.headRefOid;
+  if (observedPrChecks(view).green) recordGreenChecks(t, head, env);
   if (/CI red/.test(line)) return { sig: `red:${head}`, line: `${t.pr}: ${line}` };
   const project = loadProjects(env).find((p) => p.name === t.project);
   // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).

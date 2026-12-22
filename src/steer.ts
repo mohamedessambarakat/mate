@@ -319,7 +319,7 @@ export async function ringWhenReady(
 export function sendMessage(
   id: string,
   message: string,
-  opts: { resolveKeys?: string[]; ringLater?: (id: string, env: NodeJS.ProcessEnv, backend: BackendName) => boolean } = {},
+  opts: { resolveKeys?: string[]; validation?: boolean; ringLater?: (id: string, env: NodeJS.ProcessEnv, backend: BackendName) => boolean } = {},
   env: NodeJS.ProcessEnv = process.env,
   runner?: Runner,
 ): string[] {
@@ -349,6 +349,18 @@ export function sendMessage(
       appendStatus(id, formatStatusLine('resolved', `answered by mate: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
       out.push(`Closed the open item [${key}].`);
     }
+  }
+  if (opts.validation || key) {
+    mutateTask(id, cur => {
+      const at = new Date().toISOString();
+      const timings = { ...cur.timings };
+      if (opts.validation) timings.validation = at;
+      else {
+        const prior = timings.corrections;
+        timings.corrections = { count: (prior?.count ?? 0) + 1, first: prior?.first ?? at, latest: at };
+      }
+      return { timings };
+    }, env);
   }
   if (seen) out.push(`Reads like a correction on ${seen.builds.find((b) => b !== id)} (shared: ${seen.shared.join(', ')}). If it is the same problem: mate health ${t.project} tag ${seen.tag ?? '<slug>'} ${seen.builds.join(' ')}`);
   const r = ring(t, env, runner);

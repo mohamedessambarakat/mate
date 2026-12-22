@@ -155,7 +155,7 @@ function contextDigest(env: NodeJS.ProcessEnv): string {
   };
   const projects = loadProjects(env);
   const registry = projects.length
-    ? projects.map((p) => `- ${p.name} [${p.mode}${p.yolo ? ' +yolo' : ''}] ${p.path} (from ${p.source})${p.live ? ` live: ${p.live}` : ''}`).join('\n')
+    ? projects.map((p) => `- ${p.name} [${p.mode}${p.riskBased ? ', risk-based' : ''}${p.yolo ? ' +yolo' : ''}] ${p.path} (from ${p.source})${p.live ? ` live: ${p.live}` : ''}`).join('\n')
     : '(no projects registered: mate add <git url or path>)';
   return [
     'CONTEXT:',
