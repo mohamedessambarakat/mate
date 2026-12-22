@@ -109,6 +109,8 @@ describe('repeated corrections without a tag', () => {
       assert.doesNotMatch(health().out, /Possible repeat/);
       send('a', 'The discount rounding drops a cent from the cart total');
       assert.match(send('c', 'Cart total is a cent short: discount rounding'), /mate health shop tag <slug> a c/, "not a's unrelated sidebar-gap");
+      assert.match(send('b', 'Cart total is a cent short because of discount rounding'), /Reads like a correction on [ac] /, 'the other build, whatever the order of the names');
+      assert.match(send('a', 'Cart total one cent short, discount rounding again'), /Reads like a correction on [bc] /);
       send('d', '[correction:cart-cents] Checkout shows coupon savings twice on mobile');
       assert.match(send('b', 'Mobile checkout shows the coupon savings twice'), /mate health shop tag cart-cents b d/, 'the tag of the correction that matched');
       send('a', 'Discount rounding still drops a cent from the cart total');
@@ -271,6 +273,47 @@ describe('history readings do not blame the wrong build', () => {
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /Git history not read, so reverts may be missing: /);
       assert.match(r.out, /Merged 1/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('a health report with a part it cannot read', () => {
+  it('records once and still reports when a survey left no report', () => {
+    const { dir, env, health } = shop();
+    try {
+      saveTask(task('survey', { title: 'Release verification', role: 'enduser', kind: 'survey', baseSha: 'abc' }), env);
+      const r = health('correction', 'cart-rounding');
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /cart-rounding x1/);
+      assert.match(r.out, /Release survey survey at abc\nIts report is missing/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('says so when git is too slow, and keeps the reverts when only the origins are', { skip: process.platform === 'win32' && 'a shell wrapper stands in for git' }, () => {
+    const { dir, env, clone } = shop();
+    try {
+      const base = commit(clone, 'x.txt', '1\n', 'feat: start');
+      const a = commit(clone, 'x.txt', '2\n', 'feat: a');
+      const f = commit(clone, 'x.txt', '3\n', 'fix: a');
+      saveTask(task('a', { mode: 'direct-PR', branch: 'feat/a', merge: merged(a, { base }) }), env);
+      saveTask(task('f', { mode: 'direct-PR', branch: 'fix/a', merge: merged(f, { base: a }) }), env);
+      git(clone, 'revert', '--no-edit', f);
+      git(clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      const real = (process.env.PATH ?? '').split(':').map((p) => join(p, 'git')).find((p) => existsSync(p)) as string;
+      const slow = (verb: string): NodeJS.ProcessEnv => {
+        const bin = join(dir, `slow-${verb}`);
+        mkdirSync(bin);
+        writeFileSync(join(bin, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = ${verb} ] && exec sleep 20; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+        return { ...env, PATH: `${bin}:${process.env.PATH}` };
+      };
+      assert.deepEqual(readHistory(clone, listTasks(env), false, env), { reverts: ['f'], origins: [{ fix: 'f', from: 'a' }] });
+      assert.throws(() => readHistory(clone, listTasks(env), false, slow('log'), 1500), /too long to read in time/);
+      const part = readHistory(clone, listTasks(env), false, slow('blame'), 1500);
+      assert.deepEqual(part, { reverts: ['f'], origins: [], missing: 'it is too long to read in time' });
     } finally {
       cleanup(dir);
     }

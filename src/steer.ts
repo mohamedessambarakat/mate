@@ -350,7 +350,7 @@ export function sendMessage(
       out.push(`Closed the open item [${key}].`);
     }
   }
-  if (seen) out.push(`Reads like a correction on ${seen.builds[0]} (shared: ${seen.shared.join(', ')}). If it is the same problem: mate health ${t.project} tag ${seen.tag ?? '<slug>'} ${seen.builds.join(' ')}`);
+  if (seen) out.push(`Reads like a correction on ${seen.builds.find((b) => b !== id)} (shared: ${seen.shared.join(', ')}). If it is the same problem: mate health ${t.project} tag ${seen.tag ?? '<slug>'} ${seen.builds.join(' ')}`);
   const r = ring(t, env, runner);
   if (r.outcome === 'rung') out.push(`Rang ${id}'s terminal; it acknowledges by moving the message into handled/.`);
   else if (r.outcome === 'later') {

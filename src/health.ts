@@ -39,8 +39,8 @@ function report(task: Task, env: NodeJS.ProcessEnv): string {
 /** What git history says about merged work, or why it could not be read: the rest of the report does not depend on it. */
 function traced(project: Project, tasks: Task[], env: NodeJS.ProcessEnv): { reverts: string[]; lines: string[] } {
   try {
-    const { reverts, origins } = readHistory(project.path, tasks, project.mode === 'local-only', env);
-    return { reverts, lines: origins.map((o) => `Fix ${o.fix} mostly changed lines from ${o.from}`) };
+    const { reverts, origins, missing } = readHistory(project.path, tasks, project.mode === 'local-only', env);
+    return { reverts, lines: origins.map((o) => `Fix ${o.fix} mostly changed lines from ${o.from}`).concat(missing ? [`Where bugs came in was not read: ${missing}`] : []) };
   } catch (err) {
     return { reverts: [], lines: [`Git history not read, so reverts may be missing: ${(err as Error).message}`] };
   }
@@ -68,8 +68,13 @@ function summary(project: Project, tasks: Task[], records: Health, releases: Tas
   ];
   const latest = releases.sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (latest) {
-    const text = report(latest, env);
     lines.push('Release survey ' + latest.id + ' at ' + latest.baseSha);
+    let text = '';
+    try {
+      text = report(latest, env);
+    } catch {
+      lines.push('Its report is missing');
+    }
     const coverage = /^COVERAGE (\d+)\/(\d+)$/m.exec(text);
     lines.push(coverage && Number(coverage[2]) > 0 && Number(coverage[1]) <= Number(coverage[2]) ? coverage[0] : 'Coverage unknown');
     const limit = project.slowdownLimit ?? SLOWDOWN_LIMIT;

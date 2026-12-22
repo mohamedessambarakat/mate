@@ -126,7 +126,8 @@ function history(repo: string, env: NodeJS.ProcessEnv, budgetMs = HISTORY_MS): G
     const left = end - Date.now();
     if (left <= 0) throw new Error('it is too long to read in time');
     const r = run('git', ['-C', repo, '--no-replace-objects', '-c', 'core.quotePath=false', ...args], { env, timeoutMs: left });
-    return r.error || r.status !== 0 ? null : r.stdout;
+    if (r.error) throw new Error(Date.now() >= end ? 'it is too long to read in time' : r.error.message);
+    return r.status !== 0 ? null : r.stdout;
   };
 }
 
@@ -156,7 +157,8 @@ function revertedBuilds(def: string, landed: Task[], localOnly: boolean, git: Gi
   // A local-only project lands on the clone's own branch; the others land on origin.
   const origin = `refs/remotes/origin/${def}`;
   const ref = localOnly || git('rev-parse', '--verify', '--quiet', origin) === null ? `refs/heads/${def}` : origin;
-  const log = git('log', '-n', '500', '-i', '-E', '--grep=^This reverts commit [0-9a-f]{40}', '--grep=^Reverts [^ ]*#[0-9]+', '--format=%B', ref) ?? '';
+  const log = git('log', '-n', '500', '-i', '-E', '--grep=^This reverts commit [0-9a-f]{40}', '--grep=^Reverts [^ ]*#[0-9]+', '--format=%B', ref);
+  if (log === null) throw new Error(`git could not read ${ref}`);
   const ids = new Set<string>();
   for (const [, sha] of log.matchAll(/^This reverts commit ([0-9a-f]{40,64})/gim)) {
     const id = builder(sha as string);
@@ -205,14 +207,22 @@ function fixOrigins(landed: Task[], git: Git, builder: (sha: string) => string |
   });
 }
 
-/** What the clone's history says about its merged builds. Throws when it cannot be read, or not in time. */
-export function readHistory(repo: string, tasks: Task[], localOnly: boolean, env: NodeJS.ProcessEnv, budgetMs?: number): { reverts: string[]; origins: { fix: string; from: string }[] } {
+/**
+ * What the clone's history says about its merged builds. Throws when the reverts cannot be read, or not in time; origins take a git call
+ * per changed place, so when only they fail the reverts still count and `missing` says why.
+ */
+export function readHistory(repo: string, tasks: Task[], localOnly: boolean, env: NodeJS.ProcessEnv, budgetMs?: number): { reverts: string[]; origins: { fix: string; from: string }[]; missing?: string } {
   const landed = tasks.filter((t) => t.merge);
   const def = defaultBranch(repo);
   if (!landed.length || !def) return { reverts: [], origins: [] };
   const git = history(repo, env, budgetMs);
   const builder = builders(landed, git);
-  return { reverts: revertedBuilds(def, landed, localOnly, git, builder), origins: fixOrigins(landed, git, builder) };
+  const reverts = revertedBuilds(def, landed, localOnly, git, builder);
+  try {
+    return { reverts, origins: fixOrigins(landed, git, builder) };
+  } catch (err) {
+    return { reverts, origins: [], missing: (err as Error).message };
+  }
 }
 
 /** A slowdown counts from this many percent, unless the project sets its own limit (mate add --slowdown-limit). */

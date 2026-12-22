@@ -354,6 +354,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.match(r.out, /live .*: skipped: uncommitted changes - needs attention/);
       assert.match(r.out, /Landed: /);
       assert.equal(getTask(id, env)?.merge?.authority, 'forge');
+      assert.equal(getTask(id, env)?.merge?.base, 'b'.repeat(40), 'the tip GitHub merged it onto');
       assert.equal(getTask(id, env)?.status, 'closed');
     } finally {
       cleanup(dir);
