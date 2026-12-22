@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { effortsFor, expandHome, validateCategories, validateLaneCapacity, validateLead, validateProjectCapacity, validateTopic, type Categories, type LaneConfig, type LeadSettings } from './settings.ts';
+import { PRE_APPROVAL_KINDS, type PreApproval } from './risky.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
 /** How to start one agent CLI. Each is an argv array; `{prompt}` is replaced by the prompt text. */
@@ -103,6 +104,10 @@ export interface Project {
   watch?: string[];
   /** Path prefixes of this project that mate never merges on its own (like CI or dependency files): they wait for the user's yes. */
   riskyPaths?: string[];
+  /** Kinds of change the user lets mate merge without asking (risky.ts PRE_APPROVALS). Left out: every one asks. */
+  preApproved?: PreApproval[];
+  /** The user's statement whether merging to this project deploys to production; mate never works it out itself. Left out: not stated. */
+  mergeDeploys?: boolean;
   /** Start a release survey after this many merges since the last one (see health.ts). Left out: only when asked. */
   releaseCheck?: number;
   /** A release survey's slowdown counts from this many percent (default SLOWDOWN_LIMIT in insights.ts). */
@@ -296,6 +301,9 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     for (const key of ['liveCommands', 'watch', 'riskyPaths'] as const) {
       if (p[key] !== undefined && !isTextList(p[key])) throw bad(`"${key}" must be a list of non-empty strings`);
     }
+    if (p.preApproved !== undefined && !(Array.isArray(p.preApproved) && p.preApproved.every((k) => PRE_APPROVAL_KINDS.includes(k)))) throw bad(`"preApproved" must be a list of: ${PRE_APPROVAL_KINDS.join(', ')}`);
+    if (p.mergeDeploys !== undefined && typeof p.mergeDeploys !== 'boolean') throw bad('"mergeDeploys" must be true or false');
+    if (p.preApproved?.includes('production') && !p.mergeDeploys) throw bad('pre-approving "production" needs "mergeDeploys": true');
     for (const key of ['releaseCheck', 'slowdownLimit'] as const) {
       if (p[key] !== undefined && !(Number.isInteger(p[key]) && (p[key] as number) > 0)) throw bad(`"${key}" must be a whole number above 0`);
     }
@@ -315,6 +323,8 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       ...(p.liveCommands ? { liveCommands: p.liveCommands } : {}),
       ...(p.watch?.length ? { watch: p.watch } : {}),
       ...(p.riskyPaths?.length ? { riskyPaths: p.riskyPaths.map((x) => x.replaceAll('\\', '/').replace(/^\.?\//, '')) } : {}),
+      ...(p.preApproved?.length ? { preApproved: PRE_APPROVAL_KINDS.filter((k) => p.preApproved?.includes(k)) } : {}),
+      ...(p.mergeDeploys === undefined ? {} : { mergeDeploys: p.mergeDeploys }),
       ...(p.releaseCheck ? { releaseCheck: p.releaseCheck } : {}),
       ...(p.slowdownLimit ? { slowdownLimit: p.slowdownLimit } : {}),
     };

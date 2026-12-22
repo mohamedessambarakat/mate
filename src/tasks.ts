@@ -34,6 +34,8 @@ export interface MergeRecord {
   at: string;
   /** user: the user said to merge it. yolo: the project's standing merge authority. forge: merged on GitHub, not by mate. */
   authority: 'user' | 'yolo' | 'forge' | 'boss';
+  /** The user's pre-approvals this merge needed and ran on (yolo only, see preapproval.ts). */
+  preApproved?: import('./risky.ts').PreApproval[];
   /** squash / merge / rebase, a local fast-forward, or merged on GitHub. */
   how: string;
   commit?: string;

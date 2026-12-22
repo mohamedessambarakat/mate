@@ -18,6 +18,7 @@ import { reportStatus } from './report.ts';
 import { ringWhenReady, sendMessage } from './steer.ts';
 import { localBriefing, runLiveChecks, startBriefing } from './briefing.ts';
 import { addProject, removeProject, tangleBranch } from './projects.ts';
+import { mergeChoices } from './preapproval.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
@@ -56,9 +57,14 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--risk-based | --no-risk-based] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
             [--machine <hc machine>] [--risky-path <path prefix>]... [--release-check <merges>] [--slowdown-limit <percent>]
+            [--pre-approve dependencies|ci|hooks|deploy-files|high-risk|production]... [--merge-deploys | --no-merge-deploys]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
                                                     --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
+                                                    --pre-approve: kinds mate merges without asking you, none by default; the flags given replace the
+                                                    old list and --pre-approve "" clears it. Failed checks, missing review or evidence, secrets, waivers,
+                                                    irreversible work, risky paths and merges while you are away still stop;
+                                                    --merge-deploys: a merge deploys to production, so every merge asks unless "production" is pre-approved;
                                                     --release-check: start a release survey after that many merges; --slowdown-limit: when its
                                                     latency change counts, 20 by default; 0 clears either)
   mate projects                                    list registered projects
@@ -410,6 +416,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'live-command': { type: 'string', multiple: true },
         watch: { type: 'string', multiple: true },
         'risky-path': { type: 'string', multiple: true },
+        'pre-approve': { type: 'string', multiple: true },
+        'merge-deploys': { type: 'boolean' },
+        'no-merge-deploys': { type: 'boolean' },
         machine: { type: 'string' },
         'release-check': { type: 'string' },
         'slowdown-limit': { type: 'string' },
@@ -418,6 +427,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (values['risk-based'] && values['no-risk-based']) throw new Error('--risk-based and --no-risk-based contradict each other');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
       if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
+      if (values['merge-deploys'] && values['no-merge-deploys']) throw new Error('--merge-deploys and --no-merge-deploys contradict each other');
       if (values['trust-hooks'] && values['no-trust-hooks']) throw new Error('--trust-hooks and --no-trust-hooks contradict each other');
       // A repeated flag replaces the whole list; an empty value (--watch "") clears it.
       const list = (v: unknown): string[] | undefined => (v === undefined ? undefined : (v as string[]).filter((x) => x.trim() !== ''));
@@ -440,6 +450,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           liveCommands: list(values['live-command']),
           watch: list(values.watch),
           riskyPaths: list(values['risky-path']),
+          preApprove: list(values['pre-approve']),
+          mergeDeploys: values['merge-deploys'] ? true : values['no-merge-deploys'] ? false : undefined,
           machine: values.machine as string | undefined,
           releaseCheck: whole('release-check'),
           slowdownLimit: whole('slowdown-limit'),
@@ -447,7 +459,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself; risky changes still ask)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      for (const line of mergeChoices(p)) out(line);
       if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own mate there)`);
       if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the user confirmed them)');
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
@@ -494,6 +507,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           p.liveCommands ? `live commands: ${p.liveCommands.length ? p.liveCommands.join(' | ') : '(none)'}` : '',
           p.watch?.length ? `watch: ${p.watch.join(' | ')}` : '',
           p.riskyPaths?.length ? `risky paths (merge asks you): ${p.riskyPaths.join(' | ')}` : '',
+          ...mergeChoices(p),
           p.releaseCheck ? `release check: every ${p.releaseCheck} merges` : '',
           p.slowdownLimit ? `slowdown limit: ${p.slowdownLimit}%` : '',
         ].filter(Boolean);
