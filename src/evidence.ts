@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
-import { acceptanceCriteria } from './delivery.ts';
+import { acceptanceCriteria, BUILD_RISKS, type BuildRisk } from './delivery.ts';
 import { secretContents } from './git.ts';
 import { briefFile, mutateTask, requireTask, type Task } from './tasks.ts';
 
 export interface Verification {
   head: string;
-  risk: 'low' | 'normal' | 'high' | 'irreversible';
+  risk: BuildRisk;
   criteria: {
     criterion: string;
     expected: string;
@@ -17,7 +17,7 @@ export interface Verification {
 
 function validate(report: Verification, head: string, id: string, env: NodeJS.ProcessEnv) {
   if (!head || report?.head !== head) throw new Error('Evidence must match the accepted revision.');
-  if (!['low','normal','high','irreversible'].includes(report.risk)) throw new Error('Invalid verification risk.');
+  if (!BUILD_RISKS.includes(report.risk)) throw new Error('Invalid verification risk.');
   if (!Array.isArray(report.criteria) || !report.criteria.length) throw new Error('Verification needs at least one criterion.');
   if (Object.keys(report).length !== 3) throw new Error('Unexpected report fields.');
   const names = new Set<string>();
@@ -49,7 +49,10 @@ export function recordEvidence(id: string, raw: string, env: NodeJS.ProcessEnv) 
   mutateTask(id, t => {
     if (!t.mode || t.merge) throw new Error('Verification requires an unmerged build.');
     validate(report, t.prHead ?? t.localDoneHead ?? '', id, env);
-    return {verification: report};
+    if (t.riskRouted && t.verification && BUILD_RISKS.indexOf(report.risk) < BUILD_RISKS.indexOf(t.verification.risk)) {
+      throw new Error('Risk already recorded for this build cannot be lowered. Redispatch with the validated scope.');
+    }
+    return { verification: report, timings: { ...t.timings, verification: new Date().toISOString() } };
   }, env);
   assertPassing(report);
   return report.criteria.length;
@@ -62,5 +65,7 @@ export function assertEvidence(t: Task, head: string, env: NodeJS.ProcessEnv, ap
   if (!report) throw new Error('Missing verification. Run mate verify ' + t.id + ' with evidence JSON on stdin.');
   validate(report,head,t.id,env);
   assertPassing(report);
-  if (!approved && (report.risk === 'high' || report.risk === 'irreversible')) throw new Error('High-impact work needs explicit approval for this revision.');
+  const highImpact = report.risk === 'high' || report.risk === 'irreversible' || current.risk === 'high' || current.risk === 'irreversible';
+  if (current.riskRouted && highImpact) throw new Error('Verification identified high-impact work. Redispatch as a no-mistakes build and review its accepted revision.');
+  if (!approved && highImpact) throw new Error('High-impact work needs explicit approval for this revision.');
 }

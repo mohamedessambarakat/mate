@@ -12,6 +12,8 @@ The registry holds the user's standing posture, never one task's answer:
 - `direct-PR` pushes and opens a PR without the pipeline.
 - `local-only` needs no remote or PR and lands only through the guarded local fast-forward. A project with no remote is `local-only`.
 
+To opt an existing no-mistakes project into risk-based delivery, the user can run `mate add <same source> --name <same name> --risk-based`. New builds with explicit low or normal risk then use direct-PR. Unclassified, high and irreversible work uses no-mistakes, and a low or normal build may explicitly retain no-mistakes in its brief. Use `--no-risk-based` to restore fixed delivery. Existing tasks retain their selected mode.
+
 A direct-PR project can run its builds on another machine that hc reaches (`mate add ... --machine <hc machine>`, or `mate spawn --on <machine>` for one task): the user names the machine; never pick one yourself. It is refused for `local-only`, `no-mistakes`, surveys, reviews, scratch and `--after`, and a machine that does not answer fails its running crew members after 10 minutes.
 
 `yolo` changes merge authority only, never the mode. It is on by default: mate merges green, reviewed work itself, and `mate merge` still asks for risky changes. `--no-yolo` makes every merge wait for the user. `--live <folder>` marks a folder they run the project from, fast-forwarded after every confirmed merge. State the resolved default for each choice while confirming, instead of asking them to choose from scratch.

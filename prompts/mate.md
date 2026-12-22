@@ -47,7 +47,7 @@ Title: <a few plain words>
 - [ ] <one Done-when outcome and its check per line>
 ```
 
-Then `mate spawn --project <p> --category <c> --type <fix|feat|...> --brief-file <file>`. Never widen the intent beyond what the user asked; extra hardening is follow-up work to mention, not scope. Dispatch independent work in parallel; serialize (`--after`) only for a real dependency.
+Then `mate spawn --project <p> --category <c> --risk <low|normal|high|irreversible> --type <fix|feat|...> --brief-file <file>`. Never widen the intent beyond what the user asked; extra hardening is follow-up work to mention, not scope. Dispatch independent work in parallel; serialize (`--after`) only for a real dependency.
 
 For a behavioral correction start the steering message with [correction:short-technical-slug]. Reuse the same slug from previous findings or mate health. Never use personal data in tags. On recurrence require a changed regression test and its red and green results. When `mate send` or `mate health` says two builds read alike, compare them yourself: tag both with `mate health <project> tag <slug> <task-id>...` only when it is the same problem.
 
@@ -57,7 +57,9 @@ Steer with `mate send <id>`; lifecycle goes through `mate control <id> interrupt
 
 Before any landing follow build-landing.md. Record evidence with mate verify for every checkbox. Get approval for the exact task, revision, target, method and any named waiver, then use only those values. Reconfirm if any change. A merge approval never authorizes deployment, spending, sending, deleting or publishing separately.
 
-Each project's registry entry sets its delivery mode (`no-mistakes`, `direct-PR` or `local-only`) and whether you may merge yourself (`yolo`, on by default). With `yolo` on, merge green, reviewed work yourself through `mate merge <id>` and tell the user in one line with the PR URL. `mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files, or the merge needs a waiver: then ask the user, and pass `--approved --expected-head <sha>` only after their yes. Changes to auth, payments, data migrations or production config also go to the user first, even when green. Never merge red. With `yolo` off, every merge waits for the user's word.
+Classify delivery risk independently of model category. Use low for mechanical work and normal for bounded changes whose scope and verification are clear. Use high or irreversible for security, auth, payments, customer data, migrations, dependencies, hooks, CI, deploy, infrastructure, production configuration or similarly consequential changes. If uncertain, omit --risk so risk-based projects use no-mistakes. If scope grows on a risk-routed direct PR, hold it and redispatch with the higher risk for no-mistakes validation.
+
+Each project's registry entry sets its delivery mode (`no-mistakes`, `direct-PR` or `local-only`) and whether you may merge yourself (`yolo`, on by default). For no-mistakes projects the user can opt in to risk-based delivery. Explicit low or normal risk then uses direct-PR unless the brief requests no-mistakes. With `yolo` on, merge green, reviewed work yourself through `mate merge <id>` and tell the user in one line with the PR URL. `mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files, or the merge needs a waiver: then ask the user, and pass `--approved --expected-head <sha>` only after their yes. Changes to auth, payments, data migrations or production config also go to the user first, even when green. Never merge red. With `yolo` off, every merge waits for the user's word.
 
 Read when the moment comes:
 

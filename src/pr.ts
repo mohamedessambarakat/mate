@@ -374,9 +374,14 @@ export function mergePinned(url: string, head: string, method: 'squash' | 'merge
 }
 
 /** One line on CI and merge state, for the after-PR watch. */
-export function describePr(view: PrView): string {
+export function observedPrChecks(view: PrView): { red: string[]; pending: string[]; green: boolean } {
   const red = checksNotGreen(view.statusCheckRollup, true);
   const pending = pendingChecks(view.statusCheckRollup);
-  const ci = red.length ? `CI red (${red.join(', ')})` : pending.length ? `CI running (${pending.join(', ')})` : view.statusCheckRollup.length ? 'CI green' : 'no checks reported';
+  return { red, pending, green: !red.length && !pending.length && view.statusCheckRollup.length > 0 };
+}
+
+export function describePr(view: PrView): string {
+  const { red, pending, green } = observedPrChecks(view);
+  const ci = red.length ? `CI red (${red.join(', ')})` : pending.length ? `CI running (${pending.join(', ')})` : green ? 'CI green' : 'no checks reported';
   return `${view.state.toLowerCase()}${view.isDraft ? ', draft' : ''}, ${ci}, mergeable ${view.mergeable || 'unknown'}, head ${view.headRefOid.slice(0, 12)}`;
 }

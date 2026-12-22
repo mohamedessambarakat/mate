@@ -25,7 +25,7 @@ import { codexTemplate, isCodex, MEMBER_PROFILE, profileName, updateMemberProfil
 import { installHomeSkills } from './skills.ts';
 import { headroom, usageFor } from './quota.ts';
 import { leadHooks } from './supervise.ts';
-import { parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
+import { buildRisk, deliveryMode, parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
 import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
 import { fetchIssue, type Issue } from './github.ts';
@@ -208,14 +208,15 @@ function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {
   updateMemberProfile({ add: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
 }
 
-/** A build's brief: the scaffold (delivery.ts) around the two sections mate wrote, in the project's registered delivery mode. */
+/** A build's brief: the scaffold (delivery.ts) around the two sections mate wrote, in the build's selected delivery mode. */
 export function buildBrief(t: Task, text: string, issueData: string | null, env: NodeJS.ProcessEnv): string {
   const project = findProject(loadProjects(env), t.project);
   const input = parseBriefInput(text);
   return renderBrief({
     id: t.id,
     project: project.name,
-    mode: project.mode,
+    mode: t.mode ?? project.mode,
+    riskRouted: t.riskRouted,
     branch: t.branch as string,
     clone: project.path,
     intent: input.intent,
@@ -244,6 +245,7 @@ export interface SpawnInput {
   kind?: TaskKind;
   /** A build's kind of change (one of BRANCH_TYPES): its branch is <type>/<title words>. */
   type?: string;
+  risk?: string;
   /** Dispatch this existing backlog item: the task takes its id, title, kind and project. */
   task?: string;
   /** simple, normal, hard or premium: config.json says which agent, model and effort that is (see dispatch.ts). */
@@ -372,24 +374,24 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   const isBuild = Boolean(input.project) && !input.review && !input.scratch && input.kind !== 'survey';
   if (isBuild && !BRANCH_TYPES.includes(input.type ?? '')) throw new Error(`A build needs --type ${BRANCH_TYPES.join('|')}: its branch is named <type>/<title>, as fix/sidebar-alignment`);
   if (!isBuild && input.type !== undefined) throw new Error('--type names a build\'s branch; a review, scratch task or survey has none');
+  if (!isBuild && input.risk !== undefined) throw new Error('--risk applies only to builds');
+  const risk = buildRisk(input.risk);
   const agent = pickAgent(config, dispatched.agent, env);
   // Fails early, before any folder is made, outside herdr-app.
   terminalBackend(env);
-  // A build's brief is checked before anything is made: both sections, and a delivery contract (if it names one) that matches the registry.
+  // A build's brief is checked before anything is made: both sections, and a delivery contract (if it names one) that matches the selected mode.
   // A survey delivers a report, not a change, so it gets the survey contract instead of a delivery scaffold.
   const sections = input.project && !input.review && !input.scratch && input.kind !== 'survey' ? parseBriefInput(input.brief) : null;
-  if (sections?.contractMode) {
-    const mode = findProject(loadProjects(env), input.project as string).mode;
-    if (sections.contractMode !== mode) throw new Error(`The brief's delivery contract says mode=${sections.contractMode}, but ${input.project} is registered as ${mode}. Write the brief for ${mode}, or change the project's mode (mate add ... --mode).`);
-  }
   const title = input.title?.trim() || sections?.title?.trim() || titleOf(sections ? sections.intent : input.brief);
   // A build or survey works on the project's clone, on a branch named after the task (fix/sidebar-alignment). A name an open task, a
   // crew member being set up or an existing branch holds gets -2, -3...
   let project: Project | null = null;
+  let mode: Project['mode'] | undefined;
   let branch: string | null = null;
   let machine: string | null = null;
   if (!input.review && !input.scratch) {
     project = registeredProject(input.project as string, env);
+    if (isBuild) mode = deliveryMode(project, risk, sections?.contractMode);
     // A build goes where --on says, else where its project says (mate add --machine); a survey stays here.
     machine = isBuild ? (input.on ?? project.machine ?? null) : null;
     if (machine) {
@@ -422,17 +424,17 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (input.review) {
       const parent = requireTask(input.review, env);
       if (parent.status === 'closed' || parent.status === 'closing') throw new Error(`Task ${parent.id} is ${parent.status}; there is nothing left to review`);
-      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: reviewHead(parent) };
-      if (parent.remote && !parent.prHead) throw new Error('Wait for the remote PR ready line before review.');
-      if (parent.prHead && !task.reviewHead && parent.repo) {
-        // The pipeline can push a different commit, or the builder may be remote. Review the accepted commit locally.
+      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead ?? reviewHead(parent) };
+      if ((parent.remote || parent.riskRouted) && !parent.prHead) throw new Error('Wait for the accepted PR ready line before review.');
+      if (parent.prHead && parent.repo) {
+        // Independent reviewers can run checks concurrently without touching each other's files.
         Object.assign(task, { leased: true, repo: parent.repo, branch: freeBranch(parent.repo, 'review/' + id, new Set(), env), reviewHead: parent.prHead });
       }
     } else if (input.scratch) {
       task = { ...base, project: 'scratch', scratch: true, ...(input.briefing ? { briefing: true } : {}), cwd: scratchDir(id, env), repo: null, worktree: null, branch: null, baseSha: null };
     } else if (project) {
       // The worktree is leased from treehouse's pool when the task starts (spawn, or once the task it follows is closed).
-      task = { ...base, project: project.name, mode: project.mode, cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(machine ? { machine } : {}), ...(dependency ? { after: dependency.id } : {}) };
+      task = { ...base, project: project.name, mode, ...(risk ? { risk } : {}), ...(mode === 'direct-PR' && project.mode === 'no-mistakes' ? { riskRouted: true } : {}), cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(machine ? { machine } : {}), ...(dependency ? { after: dependency.id } : {}) };
     } else {
       throw new Error('unreachable: a task is a review, a scratch task or a project task');
     }
@@ -466,7 +468,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       `task:    ${id}  "${title}"`,
       ...shape,
       `folder:  ${where}`,
-      ...(task.mode ? [`deliver: ${task.mode} (brief: ${briefFile(id, env)})`] : []),
+      ...(task.mode ? [`deliver: ${task.mode}${task.risk ? `, ${task.risk} risk` : ''} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
       ...(built ? [`builder: ${built.agent}${built.model ? ` ${built.model}` : ''}${familyOf(agent, config) !== familyOf(built.agent, config) ? ', another model family' : built.model && task.model && task.model !== built.model ? ', another model of the same family' : ', the same model family: this review is only as independent as its fresh session'}`] : []),
       ...(machine ? [`machine: ${machine} (its tab opens there and runs mate's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),

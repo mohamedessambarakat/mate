@@ -1,4 +1,4 @@
-import type { DeliveryMode } from './config.ts';
+import type { DeliveryMode, Project } from './config.ts';
 import { cliPath } from './paths.ts';
 import { SUBJECT_FORMAT } from './commit.ts';
 
@@ -17,6 +17,25 @@ export const INTENT_HEADING = '## Intent';
 const OLD_INTENT_HEADING = "## Boss's intent";
 const OLD_SPEC_HEADING = '## amigo spec';
 export const SPEC_HEADING = '## mate spec';
+export const BUILD_RISKS = ['low', 'normal', 'high', 'irreversible'] as const;
+export type BuildRisk = typeof BUILD_RISKS[number];
+
+export function buildRisk(value: string | undefined): BuildRisk | undefined {
+  if (value === undefined) return;
+  const risk = BUILD_RISKS.find(candidate => candidate === value);
+  if (!risk) throw new Error('--risk must be one of ' + BUILD_RISKS.join(', '));
+  return risk;
+}
+
+export function deliveryMode(project: Project, risk: BuildRisk | undefined, explicit?: string): DeliveryMode {
+  const eligible = project.mode === 'no-mistakes' && project.riskBased && (risk === 'low' || risk === 'normal');
+  const selected = eligible && explicit !== 'no-mistakes' ? 'direct-PR' : project.mode;
+  if (explicit !== undefined && explicit !== selected) {
+    throw new Error(`The brief's delivery contract says mode=${explicit}, but ${project.name} resolves to ${selected}. Write the brief for ${selected}, or change the project's delivery settings.`);
+  }
+  return selected;
+}
+
 export const CONTRACT_RE = /^Delivery contract: mode=(\S+)/m;
 
 /** The command a crew member reports status with: the CLI by its absolute path, so it works whatever mate the PATH holds. */
@@ -108,6 +127,7 @@ export interface ScaffoldInput {
   id: string;
   project: string;
   mode: DeliveryMode;
+  riskRouted?: boolean;
   branch: string;
   /** mate's clone, which the crew member's worktree must not be. */
   clone: string;
@@ -173,14 +193,14 @@ Two mate-specific rules layer on top of that guidance:
 const DRAFT_CHECK = '(`gh pr view <number> --json isDraft` must print `"isDraft": false`, where <number> is the PR number from your PR URL); if it is a draft, mark it ready with `gh pr ready <number>`.';
 
 /** The Definition of done of a build, per delivery mode. Opens with the machine-read contract and branch lines. */
-export function dodBlock(mode: DeliveryMode, branch: string): string {
+export function dodBlock(mode: DeliveryMode, branch: string, riskRouted = false): string {
   const R = reportCommand();
   switch (mode) {
     case 'direct-PR':
       return `# Definition of done
 Delivery contract: mode=direct-PR
 Build branch: ${branch}
-This build ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
+This build ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.${riskRouted ? '\nThis route is for low or normal risk. If the work reaches dependencies, CI, hooks, infrastructure, auth, payments, sensitive data, migrations, production configuration or another high-impact area, report needs-decision before pushing. mate will reassess delivery.' : ''}
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`gh pr create\` that is ready for review, not a draft.
 Before you report done, read the PR back from GitHub and confirm it is not a draft ${DRAFT_CHECK}
@@ -313,7 +333,7 @@ ${inboxSection(o.inboxDir)}
 # Project memory
 A project's \`AGENTS.md\` or \`CLAUDE.md\` is loaded into every agent session in that project, so edit it only to correct information that is factually wrong - including information your own change made wrong - and never to add knowledge because it is missing.
 A correction edits only the wrong text: do not create either file, or add sections, headings, or pointers alongside it.
-${dodBlock(o.mode, o.branch)}
+${dodBlock(o.mode, o.branch, o.riskRouted)}
 `;
 }
 

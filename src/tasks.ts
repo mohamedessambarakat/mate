@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { insidePath } from './git.ts';
 import { lockPath, scratchDir, stateDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
+import type { BuildRisk } from './delivery.ts';
 import type { DeliveryMode } from './config.ts';
 import type { Endpoint } from './terminal.ts';
 import { holderAlive } from './session.ts';
@@ -96,6 +97,9 @@ export interface Task {
   committed?: string;
   /** A build's delivery mode, from the registry when it was spawned (see delivery.ts). */
   mode?: DeliveryMode;
+  risk?: BuildRisk;
+  /** The build used the opt-in direct PR route and must stay within its low/normal risk scope. */
+  riskRouted?: boolean;
   /** The PR a build's accepted ready line named (full URL, as GitHub printed it). */
   pr?: string;
   /** The PR's head commit as GitHub last reported it. */
@@ -113,6 +117,7 @@ export interface Task {
   /** When the crew member's current turn began (Claude Code's prompt hook): a status line after it reports this turn. */
   turnStartedAt?: string;
   status: Status;
+  timings?: import('./timing.ts').TaskTimings;
   createdAt: string;
   updatedAt: string;
   /** How many times the agent was started (1 + follow-ups). */
@@ -369,7 +374,14 @@ export function mutateTask(id: string, fn: (t: Task) => Partial<Task> | null, en
     const t = requireTask(id, env);
     const patch = fn(t);
     if (!patch) return t;
-    const next = { ...t, updatedAt: new Date().toISOString(), ...patch };
+    const at = new Date().toISOString();
+    const next = { ...t, updatedAt: at, ...patch };
+    const launched = patch.startedAt && !t.startedAt && !t.timings?.firstLaunch;
+    const done = patch.status === 'done' && (t.status !== 'done' || patch.prHead && patch.prHead !== t.prHead);
+    const pr = patch.pr && patch.pr !== t.pr;
+    if (launched || done || pr) {
+      next.timings = { ...next.timings, ...(launched ? { firstLaunch: at } : {}), ...(done ? { firstDone: t.timings?.firstDone ?? at, done: at } : {}), ...(pr ? { pr: at } : {}) };
+    }
     saveTask(next, env);
     return next;
   });

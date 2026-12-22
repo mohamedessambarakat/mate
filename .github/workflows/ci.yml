@@ -21,6 +21,7 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
       run: ${{ steps.pick.outputs.run }}
+      windows: ${{ steps.pick.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,18 +32,31 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
-          full='{"os":["ubuntu-latest","macos-latest","windows-latest"],"node":["24"],"include":[{"os":"ubuntu-latest","node":"24.3.0"}]}'
+          full='{"os":["ubuntu-latest","macos-latest"],"node":["24"],"include":[{"os":"ubuntu-latest","node":"24.3.0"}]}'
           linux='{"os":["ubuntu-latest"],"node":["24"]}'
-          # A first push or an unknown base: test everything.
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! files=$(git diff --name-only "$BASE...$HEAD"); then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$full" >> "$GITHUB_OUTPUT"; exit 0
+          # Include both paths on renames. A first push or unknown base tests everything.
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=$full" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "$files"
           code=$(printf '%s\n' "$files" | grep -Ev '^(docs/|LICENSE$)' || true)
           other=$(printf '%s\n' "$code" | grep -Ev '^(prompts/|skills/|README\.md$)' || true)
-          if [ -z "$code" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "matrix=$linux" >> "$GITHUB_OUTPUT"
-          elif [ -z "$other" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$linux" >> "$GITHUB_OUTPUT"
-          else echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$full" >> "$GITHUB_OUTPUT"; fi
+          if [ -z "$code" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "matrix=$linux" >> "$GITHUB_OUTPUT"
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$other" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=$linux" >> "$GITHUB_OUTPUT"
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=$full" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          fi
 
   test:
     needs: changes
@@ -66,3 +80,44 @@ jobs:
         run: |
           npm install -g .
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
+
+  windows-shard:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      # Node parses runner flags before the file glob in the npm test command.
+      - run: node --test --test-shard=${{ matrix.shard }} "test/*.test.ts"
+      - if: matrix.shard == '1/4'
+        run: npm run typecheck
+      - name: Install globally and run
+        if: matrix.shard == '1/4'
+        shell: bash
+        run: |
+          npm install -g .
+          MATE_HOME="$RUNNER_TEMP/mate-home" mate help
+
+  windows:
+    # Keep one stable status check for Windows and require all shards to pass.
+    name: test (windows-latest, 24)
+    needs: [changes, windows-shard]
+    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.windows != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check Windows shards
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RESULT: ${{ needs.windows-shard.result }}
+        run: test "$CHANGES" = success && test "$RESULT" = success
