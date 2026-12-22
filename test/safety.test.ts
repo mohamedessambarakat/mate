@@ -212,6 +212,7 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
       const merged = cli({ ...p.env, MATE_NO_MISTAKES: join(codeRoot, 'test', 'fake-no-mistakes.mjs'), FAKE_NM_STATE: 'up', FAKE_NM_RUN: `${BRANCH}|https://github.com/example/repo/pull/7` }, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.head, live);
+      assert.equal(getTask(id, p.env)?.merge?.base, 'b'.repeat(40), "the base GitHub merged it onto");
     } finally {
       cleanup(p.dir);
     }

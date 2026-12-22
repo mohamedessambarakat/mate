@@ -24,6 +24,9 @@ export interface ProjectFields {
   liveCommands?: string[];
   watch?: string[];
   riskyPaths?: string[];
+  /** 0 clears either one. */
+  releaseCheck?: number;
+  slowdownLimit?: number;
 }
 
 /** How long one clone may take. */
@@ -143,6 +146,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.liveCommands ?? old?.liveCommands) ? { liveCommands: opts.liveCommands ?? old?.liveCommands } : {}),
     ...((opts.watch ?? old?.watch) ? { watch: opts.watch ?? old?.watch } : {}),
     ...((opts.riskyPaths ?? old?.riskyPaths)?.length ? { riskyPaths: opts.riskyPaths ?? old?.riskyPaths } : {}),
+    ...((opts.releaseCheck ?? old?.releaseCheck) ? { releaseCheck: opts.releaseCheck ?? old?.releaseCheck } : {}),
+    ...((opts.slowdownLimit ?? old?.slowdownLimit) ? { slowdownLimit: opts.slowdownLimit ?? old?.slowdownLimit } : {}),
   };
   try {
     const bad = project.live ? liveProblem(dest, project.live, env) : null;

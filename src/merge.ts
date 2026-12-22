@@ -4,10 +4,12 @@ import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
-import { secretRefusal } from './git.ts';
+import { dueReleaseCheck } from './health.ts';
+import { branchSha, secretRefusal } from './git.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
+import { defaultBranch } from './projects.ts';
 import { syncProject } from './sync.ts';
 import { isActive } from './squad.ts';
 import { syncRemote } from './remote.ts';
@@ -73,9 +75,11 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
     if (by === 'user' && t.localDoneHead && (!opts.expectedHead || opts.expectedHead !== t.localDoneHead)) throw new Error('Local approval requires --expected-head matching the accepted local revision.');
+    const def = defaultBranch(t.repo as string);
+    const base = def ? branchSha(t.repo as string, def) : null;
     const line = mergeLocal(t, env, by === 'yolo');
     out.push(line);
-    record(id, { how: 'local fast-forward', head: t.localDoneHead as string, at: new Date().toISOString(), authority: by }, env);
+    record(id, { how: 'local fast-forward', head: t.localDoneHead as string, ...(base ? { base } : {}), at: new Date().toISOString(), authority: by }, env);
     return [...out, ...afterMerge(id, env)];
   }
   const url = opts.url ?? t.pr;
@@ -160,7 +164,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (after.state.toUpperCase() !== 'MERGED') {
     throw new Error(`${merged.ok ? 'gh reported success, but' : `gh pr merge failed (${merged.said}), and`} ${url} reads ${after.state.toLowerCase()}, not merged. Nothing is recorded as landed.`);
   }
-  record(id, { url, head: checks.head, at: new Date().toISOString(), authority: by, how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) }, env);
+  record(id, { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) }, env);
   mutateTask(id, () => ({ prHead: checks.head }), env);
   out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : 'yolo'})`);
   return [...out, ...afterMerge(id, env)];
@@ -178,6 +182,8 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p, { env })}`);
   const live = p ? fastForwardLive(p, env) : null;
   if (live) out.push(live);
+  const check = p ? dueReleaseCheck(p, env) : null;
+  if (check) out.push(check);
   if (t.status === 'closed') return out;
   if (isActive(t)) {
     out.push(`cleanup waits: ${id} is still ${t.status}. When it stops: mate land ${id}`);
@@ -227,7 +233,7 @@ function forgeMerged(id: string, url: string, view: PrView, env: NodeJS.ProcessE
   // A merge is recorded only for the task's own branch: that record is what close's landed test trusts.
   if (!t.merge && view.headRefName !== t.branch) throw new Error(`refusing to record ${url} as the merge of ${id}: its head branch is ${view.headRefName}, not this task's branch ${t.branch}`);
   if (!t.merge) {
-    record(id, { url, head: view.headRefOid, at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, env);
+    record(id, { url, head: view.headRefOid, ...(view.baseRefOid ? { base: view.baseRefOid } : {}), at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, env);
     mutateTask(id, () => ({ prHead: view.headRefOid }), env);
   }
   return afterMerge(id, env);

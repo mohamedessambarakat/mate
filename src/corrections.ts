@@ -28,6 +28,9 @@ export function regressionInstruction(key: string) {
   return 'Regression: ' + key + ' - add or strengthen a test in the normal suite. Reproduce the failure before the fix, then run it again. Report the changed test path and both outcomes.';
 }
 
+/** A message without the line mate added to it above. */
+export const withoutInstruction = (text: string): string => text.replace(/^Regression: [a-z0-9-]+ - add or strengthen a test in the normal suite\..*$/gm, '');
+
 export function checkRegressions(build: Task, head: string, env: NodeJS.ProcessEnv) {
   const keys = regressionKeys(build, env);
   if (!keys.length) return;

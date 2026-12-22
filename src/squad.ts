@@ -67,7 +67,7 @@ import { leaseWorktree } from './worktree.ts';
 import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled, syncWarnings } from './remote.ts';
 import { addItem, backlogActive, findItem, listItems, notDispatchable, removeItem, replayPendingCloses, startItem } from './backlog.ts';
 import { laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
-import { claudeProfileArgs, resolveDispatch } from './dispatch.ts';
+import { claudeProfileArgs, resolveDispatch, familyOf } from './dispatch.ts';
 import { tendDaemon } from './nmdaemon.ts';
 import { kindOf, reportPath, surveyContract, surveyGitEnv, TASK_KINDS } from './survey.ts';
 import { loadRole, roleFor, roleSection } from './roles.ts';
@@ -331,7 +331,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   const role = input.role !== undefined || input.review ? loadRole(input.role ?? 'reviewer', env) : null;
   // The role's category applies only when the lead chose nothing of the profile itself, and config.json has categories.
   const ownProfile = input.category !== undefined || input.agent !== undefined || input.model !== undefined || !config.categories;
-  const dispatched = resolveDispatch(role?.category && !ownProfile ? { ...input, category: role.category } : input, config, {
+  const built = input.review ? requireTask(input.review, env) : null;
+  const wanted = { ...input, ...(role?.category && !ownProfile ? { category: role.category } : {}), ...(built ? { builder: { agent: built.agent, model: built.model } } : {}) };
+  const dispatched = resolveDispatch(wanted, config, {
     headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
     running: (a) => listTasks(env).filter((t) => t.agent === a && (t.status === 'running' || t.status === 'queued')).length,
   });
@@ -466,6 +468,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       `folder:  ${where}`,
       ...(task.mode ? [`deliver: ${task.mode} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
+      ...(built ? [`builder: ${built.agent}${built.model ? ` ${built.model}` : ''}${familyOf(agent, config) !== familyOf(built.agent, config) ? ', another model family' : built.model && task.model && task.model !== built.model ? ', another model of the same family' : ', the same model family: this review is only as independent as its fresh session'}`] : []),
       ...(machine ? [`machine: ${machine} (its tab opens there and runs mate's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
