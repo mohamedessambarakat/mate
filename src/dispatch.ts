@@ -59,6 +59,23 @@ export function pickByUsage<T extends { agent: string }>(options: T[], load: Age
   return best((p) => -load.running(p.agent));
 }
 
+/** What runs a model: Claude Code and Codex are families of their own; any other agent counts by its name. */
+export const familyOf = (agent: string, config: Config): string => {
+  const kind = agentKind(config.agents[agent]);
+  return kind === 'other' ? agent : kind;
+};
+
+/**
+ * A reviewer catches more when it does not think like the builder: of the models a category offers, those of another family, else
+ * another model of the same one. An agent nearly out of usage does not count. With no other choice, all of them.
+ */
+function unlikeBuilder<T extends { agent: string; model?: string }>(options: T[], builder: { agent: string; model?: string }, config: Config, load?: AgentLoad): T[] {
+  const usable = options.filter((p) => (load?.headroom(p.agent) ?? 100) >= NEARLY_OUT);
+  const family = usable.filter((p) => familyOf(p.agent, config) !== familyOf(builder.agent, config));
+  const model = usable.filter((p) => builder.model && p.model && p.model !== builder.model);
+  return family.length ? family : model.length ? model : options;
+}
+
 export interface DispatchInput {
   category?: string;
   agent?: string;
@@ -66,6 +83,8 @@ export interface DispatchInput {
   effort?: string;
   /** The user asked for max effort on this task. */
   approvedMax?: boolean;
+  /** A review: the agent and model that built the work, so another one is preferred. */
+  builder?: { agent: string; model?: string };
 }
 
 export interface Dispatched {
@@ -102,7 +121,8 @@ function resolveProfile(o: DispatchInput, config: Config, load?: AgentLoad): Dis
   if (!config.categories) throw new Error('config.json has no "categories" (see "Configuration" in the README)');
   const category = o.category as CategoryName;
   const use = config.categories[category].use;
-  const matches = use.filter((p) => (!o.agent || p.agent === o.agent) && (!o.model || p.model === o.model));
+  const named = use.filter((p) => (!o.agent || p.agent === o.agent) && (!o.model || p.model === o.model));
+  const matches = o.builder && !o.agent && !o.model ? unlikeBuilder(named, o.builder, config, load) : named;
   const [first, ...more] = matches;
   const pick = !o.agent && !o.model && more.length && load ? pickByUsage(matches, load) : first;
   if (!pick) {

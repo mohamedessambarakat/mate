@@ -1,14 +1,15 @@
 import { occurrences } from './corrections.ts';
+import { fixOrigins, latencies, possibleRepeats, revertedBuilds, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addItem, backlogActive, findItem } from './backlog.ts';
-import { findProject, loadProjects } from './config.ts';
+import { findProject, loadProjects, type Project } from './config.ts';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
 import { spawnMember } from './squad.ts';
 import { reportPath } from './survey.ts';
-import { listTasks, type Task } from './tasks.ts';
+import { listTasks, mutateTask, type Task } from './tasks.ts';
 
 interface Health {
   corrections: { slug: string; count: number; check?: string }[];
@@ -35,19 +36,35 @@ function report(task: Task, env: NodeJS.ProcessEnv): string {
   return readFileSync(reportPath(task.id, env), 'utf8').replaceAll('\r\n', '\n');
 }
 
-function summary(tasks: Task[], records: Health, releases: Task[], env: NodeJS.ProcessEnv): string {
+/** What git history says about merged work, or why it could not be read: the rest of the report does not depend on it. */
+function traced(project: Project, tasks: Task[], env: NodeJS.ProcessEnv): { reverts: string[]; lines: string[] } {
+  try {
+    const reverts = revertedBuilds(project.path, tasks, env);
+    return { reverts, lines: fixOrigins(project.path, tasks, env).map((o) => `Fix ${o.fix} mostly changed lines from ${o.from}`) };
+  } catch (err) {
+    return { reverts: [], lines: [`Git history not read: ${(err as Error).message}`] };
+  }
+}
+
+function summary(project: Project, tasks: Task[], records: Health, releases: Task[], env: NodeJS.ProcessEnv): string {
+  const git = traced(project, tasks, env);
+  const reverts = [...new Set([...records.reverts, ...git.reverts])];
+  const spent = timeSpent(tasks, env);
   const landed = tasks.filter(t => t.merge);
   const verified = landed.filter(t => t.verification && t.verification.head === t.merge?.head && t.verification.criteria.length && t.verification.criteria.every(c => c.status === 'pass'));
   const repeated = [...occurrences(tasks)].filter(([,ids]) => ids.size > 1);
   const lines = [
     'Local task history',
     'Merged ' + landed.length + ', with passing evidence ' + verified.length,
-    'Recorded reverts ' + records.reverts.length + (landed.length ? ' (' + (100 * records.reverts.length / landed.length).toFixed(1) + '%)' : ''),
+    'Reverts ' + reverts.length + (landed.length ? ' (' + (100 * reverts.length / landed.length).toFixed(1) + '%)' : '') + (reverts.length ? ': ' + reverts.join(', ') : ''),
+    ...git.lines,
     'Escaped regressions ' + records.escaped,
     'Reviews ' + tasks.filter(t => t.reviewOf).length + ', failed ' + tasks.filter(t => t.reviewOf && t.reviewVerdict === 'fail').length,
     ...repeated.map(([key,ids]) => 'Across builds ' + key + ' x' + ids.size),
     'Repeated corrections ' + new Set([...repeated.map(([key]) => key), ...records.corrections.filter(c => c.count > 1).map(c => c.slug)]).size,
     ...records.corrections.map(c => c.slug + ' x' + c.count + ' ' + (c.check ?? 'pending')),
+    ...possibleRepeats(tasks, env).map(r => `Possible repeat in ${r.builds.join(' and ')} (shared: ${r.shared.join(', ')}). If it is one: mate health ${project.name} tag ${r.tag ?? '<slug>'} ${r.builds.join(' ')}`),
+    ...(spent.building + spent.checking > 0 ? [`Hours to the last report, waiting included: building ${spent.building.toFixed(1)}, checking ${spent.checking.toFixed(1)} (${(100 * spent.checking / (spent.building + spent.checking)).toFixed(0)}%)`] : []),
   ];
   const latest = releases.sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (latest) {
@@ -55,29 +72,58 @@ function summary(tasks: Task[], records: Health, releases: Task[], env: NodeJS.P
     lines.push('Release survey ' + latest.id + ' at ' + latest.baseSha);
     const coverage = /^COVERAGE (\d+)\/(\d+)$/m.exec(text);
     lines.push(coverage && Number(coverage[2]) > 0 && Number(coverage[1]) <= Number(coverage[2]) ? coverage[0] : 'Coverage unknown');
-    for (const [, name, before, after] of text.matchAll(/^LATENCY ([a-z][a-z0-9-]*) ([1-9]\d{0,8}) ([1-9]\d{0,8})$/gm)) {
-      lines.push(name + ' latency change ' + (100 * (Number(after) / Number(before) - 1)).toFixed(1) + '%');
+    const limit = project.slowdownLimit ?? SLOWDOWN_LIMIT;
+    for (const l of latencies(text, limit)) {
+      lines.push(l.name + ' latency change ' + l.percent.toFixed(1) + '%' + (l.slow ? ` - over the ${limit}% limit: mate health ${project.name} repair ${latest.id} ${l.name}` : ''));
     }
     for (const [, name] of text.matchAll(/^CONFIRMED ([a-z][a-z0-9-]{0,63})$/gm)) lines.push('Finding ' + name);
   }
   return lines.join('\n');
 }
 
+const isRelease = (t: Task): boolean => t.kind === 'survey' && t.title === releaseTitle && t.role === 'enduser';
+
+/**
+ * After a merge: start the release survey of a project that asked for one every so many merges (mate add --release-check), unless one
+ * is still open. Returns a line to show, or null when none is due. A survey that cannot start is said, and the next merge tries again.
+ */
+export function dueReleaseCheck(project: Project, env: NodeJS.ProcessEnv): string | null {
+  const every = project.releaseCheck;
+  if (!every) return null;
+  return withLock(lockPath('health-' + project.name, env), () => {
+    const tasks = listTasks(env).filter(t => t.project === project.name);
+    const surveys = tasks.filter(isRelease).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (surveys.some(t => t.status !== 'closed' && t.status !== 'failed')) return null;
+    const since = surveys.filter(t => t.status === 'closed').at(-1)?.createdAt ?? '';
+    const merged = tasks.filter(t => t.merge && t.merge.at > since).length;
+    if (merged < every) return null;
+    try {
+      const { task } = spawnMember({ project: project.name, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, {}, env);
+      return `release check: ${merged} merges since the last one, so ${task.id} started`;
+    } catch (err) {
+      return `release check: due after ${merged} merges, but it could not start: ${(err as Error).message}`;
+    }
+  });
+}
+
 export function health(args: string[], env: NodeJS.ProcessEnv): string {
   const [name, action, key, value] = args;
-  const project = findProject(loadProjects(env), name ?? '').name;
+  const registered = findProject(loadProjects(env), name ?? '');
+  const project = registered.name;
   if (action === 'release' && args.length <= 3 && (!key || key === '--dry-run')) {
     const plan = spawnMember({ project, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, { dryRun: key === '--dry-run' }, env).text;
     return key ? plan + '\n' + releaseBrief : plan;
   }
-  const tasks = listTasks(env).filter(t => t.project === project);
-  const releases = tasks.filter(t => t.kind === 'survey' && t.title === releaseTitle && t.role === 'enduser' && ['done','closed'].includes(t.status));
+  let tasks = listTasks(env).filter(t => t.project === project);
+  const releases = tasks.filter(t => isRelease(t) && ['done','closed'].includes(t.status));
   const path = join(stateDir(env), 'health', project + '.json');
   return withLock(lockPath('health-' + project, env), () => {
     if (action === 'repair' && args.length === 4) {
       const survey = releases.find(t => t.id === key);
       const finding = slug(value);
-      if (!survey || !report(survey, env).split('\n').includes('CONFIRMED ' + finding)) throw new Error('No confirmed finding in a finished release survey for this project.');
+      const text = survey ? report(survey, env) : '';
+      const slow = latencies(text, registered.slowdownLimit).some(l => l.slow && l.name === finding);
+      if (!survey || !(slow || text.split('\n').includes('CONFIRMED ' + finding))) throw new Error('No confirmed finding or slowdown over the limit in a finished release survey for this project.');
       if (!backlogActive(env)) throw new Error('Repair requires a configured backlog.');
       const id = 'repair-' + createHash('sha256').update(JSON.stringify([project, key, finding])).digest('hex').slice(0, 16);
       if (findItem(id, env)) return 'Already recorded ' + id;
@@ -96,12 +142,19 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
         delete entry.check;
       } else data.corrections.push({slug: id, count: 1});
       if (action === 'escaped') data.escaped++;
+    } else if (action === 'tag' && args.length >= 4) {
+      const tag = slug(key);
+      const ids = args.slice(3);
+      const unknown = ids.filter(id => !tasks.some(t => t.id === id && t.mode));
+      if (unknown.length) throw new Error('Expected builds of this project: ' + unknown.join(', '));
+      for (const id of ids) mutateTask(id, t => ({ corrections: [...new Set([...(t.corrections ?? []), tag])] }), env);
+      tasks = listTasks(env).filter(t => t.project === project);
     } else if (action === 'protect' && args.length === 4) {
       const entry = data.corrections.find(c => c.slug === key);
       if (!entry) throw new Error('Unknown correction');
       entry.check = slug(value);
     } else if (args.length !== 1) throw new Error('Invalid health command. See mate help.');
-    const result = summary(tasks, data, releases, env);
+    const result = summary(registered, tasks, data, releases, env);
     if (action) writeJsonAtomic(path, data);
     return result;
   });

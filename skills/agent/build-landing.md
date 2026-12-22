@@ -14,7 +14,7 @@ After the build reports ready, the lead pipes a sanitized JSON report to `mate v
 
 Before landing a fix for a bug or a recurring architecture mistake, ask the crew for the reproduction through the normal entry point, the exact verification command, and evidence that the check failed for the expected reason before the fix and passed afterward.
 
-Before every landing, spawn a fresh independent code reviewer with `mate spawn --review <id>`. Supply the original intent and criteria, omit builder conclusions and prefer another model family when available. Spawn only on the clean, accepted commit. Mate leases a separate local checkout for remote builds and pipeline revisions that differ from the builder's checkout. Human approval never replaces independent review.
+Before every landing, spawn a fresh independent code reviewer with `mate spawn --review <id>`. Supply the original intent and criteria, omit builder conclusions, and name no agent or model: mate picks another family than the builder's when the category has one. When its output says the same model family, tell the user if the change is high risk. Spawn only on the clean, accepted commit. Mate leases a separate local checkout for remote builds and pipeline revisions that differ from the builder's checkout. Human approval never replaces independent review.
 
 A user-facing change, including small tweaks, also needs `mate spawn --review <id> --role enduser`. The reviewer must report PASS - UI or PASS - INTERNAL followed by evidence. The enduser must independently report PASS with evidence. FAIL, missing evidence or a changed commit blocks landing. Fix, then review the new revision again.
 

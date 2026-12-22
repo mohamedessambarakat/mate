@@ -1,4 +1,5 @@
 import { correctionKey, regressionInstruction, regressionKeys } from './corrections.ts';
+import { repeatOf } from './insights.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { pidAlive, processStartMs, sleep, withLock } from './fsx.ts';
 import { cliPath, home, lockPath, taskDir } from './paths.ts';
 import { run, type RunOptions, type RunResult } from './proc.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
-import { logFile, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
+import { listTasks, logFile, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
 import { remoteInboxPut, syncRemote } from './remote.ts';
 import { HC_ROUTING_ENV, HERDR_TIMEOUT_MS, terminalBackend, type BackendName, type Runner } from './terminal.ts';
 
@@ -330,6 +331,8 @@ export function sendMessage(
     t = mutateTask(id, cur => ({ corrections: [...new Set([...(cur.corrections ?? []), key])] }), env);
     if (regressionKeys(t, env).includes(key)) message += '\n' + regressionInstruction(key);
   }
+  // Read before the message is written, so it is compared with earlier ones only.
+  const seen = t.mode && !key ? repeatOf(id, message, listTasks(env).filter((o) => o.project === t.project), env) : null;
   let file: string;
   const out: string[] = [];
   if (t.remote) {
@@ -347,6 +350,7 @@ export function sendMessage(
       out.push(`Closed the open item [${key}].`);
     }
   }
+  if (seen) out.push(`Reads like a correction on ${seen.builds[0]} (shared: ${seen.shared.join(', ')}). If it is the same problem: mate health ${t.project} tag ${seen.tag ?? '<slug>'} ${seen.builds.join(' ')}`);
   const r = ring(t, env, runner);
   if (r.outcome === 'rung') out.push(`Rang ${id}'s terminal; it acknowledges by moving the message into handled/.`);
   else if (r.outcome === 'later') {

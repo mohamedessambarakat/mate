@@ -101,6 +101,10 @@ export interface Project {
   watch?: string[];
   /** Path prefixes of this project that mate never merges on its own (like CI or dependency files): they wait for the user's yes. */
   riskyPaths?: string[];
+  /** Start a release survey after this many merges since the last one (see health.ts). Left out: only when asked. */
+  releaseCheck?: number;
+  /** A release survey's slowdown counts from this many percent (default SLOWDOWN_LIMIT in insights.ts). */
+  slowdownLimit?: number;
 }
 
 const STARTER_CONFIG: Config = { ENABLE_NOTIFICATIONS: false, ntfyTopic: '', userName: '', memoryDir: '', agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
@@ -288,6 +292,9 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     for (const key of ['liveCommands', 'watch', 'riskyPaths'] as const) {
       if (p[key] !== undefined && !isTextList(p[key])) throw bad(`"${key}" must be a list of non-empty strings`);
     }
+    for (const key of ['releaseCheck', 'slowdownLimit'] as const) {
+      if (p[key] !== undefined && !(Number.isInteger(p[key]) && (p[key] as number) > 0)) throw bad(`"${key}" must be a whole number above 0`);
+    }
     return {
       name: p.name,
       source: p.source,
@@ -303,6 +310,8 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       ...(p.liveCommands ? { liveCommands: p.liveCommands } : {}),
       ...(p.watch?.length ? { watch: p.watch } : {}),
       ...(p.riskyPaths?.length ? { riskyPaths: p.riskyPaths.map((x) => x.replaceAll('\\', '/').replace(/^\.?\//, '')) } : {}),
+      ...(p.releaseCheck ? { releaseCheck: p.releaseCheck } : {}),
+      ...(p.slowdownLimit ? { slowdownLimit: p.slowdownLimit } : {}),
     };
   });
 }

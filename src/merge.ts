@@ -4,6 +4,7 @@ import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
+import { dueReleaseCheck } from './health.ts';
 import { secretRefusal } from './git.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
@@ -178,6 +179,8 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p, { env })}`);
   const live = p ? fastForwardLive(p, env) : null;
   if (live) out.push(live);
+  const check = p ? dueReleaseCheck(p, env) : null;
+  if (check) out.push(check);
   if (t.status === 'closed') return out;
   if (isActive(t)) {
     out.push(`cleanup waits: ${id} is still ${t.status}. When it stops: mate land ${id}`);

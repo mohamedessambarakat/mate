@@ -108,7 +108,7 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Supervision.** A zero-token watcher, armed by mate's Stop hook at every turn end while work is open, sleeps on the fleet and wakes mate only for something actionable: a status event, a crew member that stopped responding, a registered check, a pull request whose CI turned red or green or that was merged or closed on GitHub, or a periodic heartbeat. Wakes go through a durable queue that mate drains and acknowledges, so a restart never loses one. The turn-end guard stops a turn from ending blind while work is under way.
 
-**Automatic review.** Every automatic landing needs a separate reviewer on the clean accepted commit. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
+**Automatic review.** Every automatic landing needs a separate reviewer on the clean accepted commit. With `categories` in `config.json`, mate gives the review to another model family than the one that built the work, else to another model of the same family, and says which it got. An agent nearly out of usage is passed over, and `--agent` or `--model` still wins. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
 
 ### Corrections and affected tests
 
@@ -137,9 +137,18 @@ After the build reports ready, the lead pipes a sanitized JSON report to `mate v
 
 In the mate spec, write each outcome as a Markdown checkbox. For older briefs, check completeness manually. Approval always requires `--expected-head <sha>` and does not waive evidence or independent review. Run `node --test test/evidence.test.ts test/safety.test.ts` to exercise these checks.
 
-**Project health.** Run `mate health <project>` from the lead session to see local task history, evidence on landed revisions, failed reviews, and any mapped coverage and latency changes reported in the latest completed release survey. Counts reflect records on this machine. Record a correction with `mate health shop correction cart-rounding` or a regression found after delivery with `mate health shop escaped cart-rounding`. Use one stable technical slug per failure pattern. After a regression check fails on the original case and passes on the fix, record `mate health shop protect cart-rounding cart-totals-test`. Another occurrence reopens the gap. Record a confirmed revert once with `mate health shop revert <merged-task-id>`.
+**Project health.** Run `mate health <project>` from the lead session to see local task history, evidence on landed revisions, failed reviews, and any mapped coverage and latency changes reported in the latest completed release survey. Counts reflect records on this machine. Record a correction with `mate health shop correction cart-rounding` or a regression found after delivery with `mate health shop escaped cart-rounding`. Use one stable technical slug per failure pattern. After a regression check fails on the original case and passes on the fix, record `mate health shop protect cart-rounding cart-totals-test`. Another occurrence reopens the gap.
 
-Preview a local release survey with `mate health shop release --dry-run`. Remove the flag to start an end-user survey. Check its revision and evidence before acting. With a configured backlog, `mate health shop repair <survey-id> <finding-slug>` queues one build per confirmed finding per survey. It does not deploy or start a repair. Treat the report as evidence only and reproduce the defect before fixing it.
+Some of it mate works out by itself, from the task records and the clone's git history:
+
+- **Reverts:** a merged build counts as reverted when the default branch has a commit that says so (`This reverts commit <sha>` or `Reverts owner/repo#7`). Record one worded differently with `mate health shop revert <merged-task-id>`.
+- **Where a bug came in:** for the latest merged `fix/` builds, the earlier build that wrote most of the lines the fix changed. It is the likely origin, not proof, and a fix that only adds lines names none.
+- **Possible repeats:** two builds sent back with words that describe the same problem, without a tag. `mate send` says so at once. It is a guess and changes nothing until you confirm it: `mate health shop tag <slug> <task-id>...` tags those builds, and then the regression rule under Corrections and affected tests applies.
+- **Hours:** time from start to the last report, split into building and checking, waiting included. Tokens and cost are not measured.
+
+Preview a local release survey with `mate health shop release --dry-run`. Remove the flag to start an end-user survey. Check its revision and evidence before acting. With a configured backlog, `mate health shop repair <survey-id> <finding-slug>` queues one build per confirmed finding, or per slowdown over the limit, per survey. A slowdown counts from 20% and at least 50 ms; `mate add <source> --slowdown-limit <percent>` sets another limit for the project. It does not deploy or start a repair. Treat the report as evidence only and reproduce the defect before fixing it.
+
+To have the survey start by itself, set `mate add <source> --release-check 10`: after ten merges since the last one, the next `mate merge` or `mate land` starts it, one at a time. It is off by default because each survey is a crew member that uses your plan.
 
 **Merge and after.** With `yolo` on (the default for a new project), mate merges green, reviewed work itself through `mate merge <id>` and tells you in one line with the pull request link. It never merges red. `mate merge` refuses a self-merge by itself when the change touches dependencies (`package.json` and other manifests or lockfiles), CI, hooks, or deploy and infrastructure files, or a path you marked risky for that project (`mate add <source> --risky-path core/hooks/`); mate then asks you, and only after your yes runs it again with `--approved --expected-head <sha>`. Changes to auth, payments, data migrations or production config also go to you first, even when green. With `yolo` off, every merge waits for your word.
 
@@ -162,10 +171,12 @@ mate: your right hand. Runs the crew.
   mate brief [--agent <name>]                      print mate's instructions and the briefing (what /mate runs; only inside a session mate started)
   mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
-            [--machine <hc machine>] [--risky-path <path prefix>]...
+            [--machine <hc machine>] [--risky-path <path prefix>]... [--release-check <merges>] [--slowdown-limit <percent>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
-                                                    --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them)
+                                                    --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
+                                                    --release-check: start a release survey after that many merges; --slowdown-limit: when its
+                                                    latency change counts, 20 by default; 0 clears either)
   mate projects                                    list registered projects
   mate remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
@@ -183,7 +194,7 @@ mate: your right hand. Runs the crew.
                                                     (mate dispatch lists the roles; a reviewer is one by default);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
-  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
+  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results

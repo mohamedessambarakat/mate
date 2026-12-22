@@ -52,10 +52,12 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate brief [--agent <name>]                      print mate's instructions and the briefing (what /mate runs; only inside a session mate started)
   mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
-            [--machine <hc machine>] [--risky-path <path prefix>]...
+            [--machine <hc machine>] [--risky-path <path prefix>]... [--release-check <merges>] [--slowdown-limit <percent>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
-                                                    --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them)
+                                                    --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
+                                                    --release-check: start a release survey after that many merges; --slowdown-limit: when its
+                                                    latency change counts, 20 by default; 0 clears either)
   mate projects                                    list registered projects
   mate remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
@@ -73,7 +75,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     (mate dispatch lists the roles; a reviewer is one by default);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
-  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
+  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   mate inbox                                       crew members that finished since you last looked, and background results
@@ -391,6 +393,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         watch: { type: 'string', multiple: true },
         'risky-path': { type: 'string', multiple: true },
         machine: { type: 'string' },
+        'release-check': { type: 'string' },
+        'slowdown-limit': { type: 'string' },
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: mate add <git url or path>');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
@@ -398,6 +402,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (values['trust-hooks'] && values['no-trust-hooks']) throw new Error('--trust-hooks and --no-trust-hooks contradict each other');
       // A repeated flag replaces the whole list; an empty value (--watch "") clears it.
       const list = (v: unknown): string[] | undefined => (v === undefined ? undefined : (v as string[]).filter((x) => x.trim() !== ''));
+      const whole = (flag: 'release-check' | 'slowdown-limit'): number | undefined => {
+        const v = values[flag] as string | undefined;
+        if (v !== undefined && !/^\d{1,6}$/.test(v)) throw new Error(`--${flag} takes a whole number, or 0 to clear it`);
+        return v === undefined ? undefined : Number(v);
+      };
       const { project: p, updated, cloned } = addProject(
         positionals[0],
         {
@@ -412,6 +421,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           watch: list(values.watch),
           riskyPaths: list(values['risky-path']),
           machine: values.machine as string | undefined,
+          releaseCheck: whole('release-check'),
+          slowdownLimit: whole('slowdown-limit'),
         },
         env,
       );
@@ -422,6 +433,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
       if (p.liveCommands) out(p.liveCommands.length ? `live commands (briefing): ${p.liveCommands.join(' | ')}` : 'live commands (briefing): none');
       if (p.watch?.length) out(`watch (briefing): ${p.watch.join(' | ')}`);
+      if (p.releaseCheck) out(`release check: a release survey starts after every ${p.releaseCheck} merges (a crew member, so it uses your plan)`);
+      if (p.slowdownLimit) out(`slowdown limit: ${p.slowdownLimit}%`);
       return 0;
     }
 
@@ -461,6 +474,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           p.liveCommands ? `live commands: ${p.liveCommands.length ? p.liveCommands.join(' | ') : '(none)'}` : '',
           p.watch?.length ? `watch: ${p.watch.join(' | ')}` : '',
           p.riskyPaths?.length ? `risky paths (merge asks you): ${p.riskyPaths.join(' | ')}` : '',
+          p.releaseCheck ? `release check: every ${p.releaseCheck} merges` : '',
+          p.slowdownLimit ? `slowdown limit: ${p.slowdownLimit}%` : '',
         ].filter(Boolean);
         out([`${p.name}  [${p.mode}${p.yolo ? ' +yolo' : ''}]  ${p.path}  (${state}, from ${p.source})`, ...extra.map((l) => `    ${l}`)].join('\n'));
       }

@@ -49,7 +49,7 @@ Title: <a few plain words>
 
 Then `mate spawn --project <p> --category <c> --type <fix|feat|...> --brief-file <file>`. Never widen the intent beyond what the user asked; extra hardening is follow-up work to mention, not scope. Dispatch independent work in parallel; serialize (`--after`) only for a real dependency.
 
-For a behavioral correction start the steering message with [correction:short-technical-slug]. Reuse the same slug from previous findings or mate health. Never use personal data in tags. On recurrence require a changed regression test and its red and green results.
+For a behavioral correction start the steering message with [correction:short-technical-slug]. Reuse the same slug from previous findings or mate health. Never use personal data in tags. On recurrence require a changed regression test and its red and green results. When `mate send` or `mate health` says two builds read alike, compare them yourself: tag both with `mate health <project> tag <slug> <task-id>...` only when it is the same problem.
 
 Steer with `mate send <id>`; lifecycle goes through `mate control <id> interrupt|exit|relaunch`. When the user changes an ask mid-task, add their words to the brief's `## Intent` and relay them. A stuck, looping or dead crew member: `stuck-crew-recovery.md`.
 
@@ -67,7 +67,7 @@ Read when the moment comes:
 - `survey-completion.md` - a survey reports done
 - `held-decisions.md` - before treating a survey or review as complete, and when recording the user's answer
 
-Use `mate health <project>` to inspect local quality history. Record recurring corrections by sanitized technical slug with `correction <slug>` or `escaped <slug>`, then `protect <slug> <check-id>` after verifying the regression test. For an authorized release check use `mate health <project> release`. Inspect the survey revision and evidence, then queue authorized fixes via `mate health <project> repair <survey-id> <slug>`. Reproduce each finding before fixing it.
+Use `mate health <project>` to inspect local quality history. Record recurring corrections by sanitized technical slug with `correction <slug>` or `escaped <slug>`, then `protect <slug> <check-id>` after verifying the regression test. For an authorized release check use `mate health <project> release`. Inspect the survey revision and evidence, then queue authorized fixes via `mate health <project> repair <survey-id> <slug>`. Reproduce each finding before fixing it. A line naming the build a bug came from is a likely origin: check the diff before you repeat it to the user. Turn on `--release-check` only when the user asks: each survey uses their plan.
 
 ## Supervision
 
