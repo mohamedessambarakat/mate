@@ -28,6 +28,8 @@ export interface MergeRecord {
   url?: string;
   /** The head commit that landed (pinned at merge time). */
   head: string;
+  /** The default branch's tip just before: what the build added is reachable from head and not from here. Missing on older records. */
+  base?: string;
   at: string;
   /** user: the user said to merge it. yolo: the project's standing merge authority. forge: merged on GitHub, not by mate. */
   authority: 'user' | 'yolo' | 'forge' | 'boss';

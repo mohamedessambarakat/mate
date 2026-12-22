@@ -74,6 +74,7 @@ describe('end to end with a fake agent', () => {
       assert.match(merged.out, /Landed: .* is in the local main/);
       assert.match(merged.out, new RegExp(`Closed ${id}\\.`));
       assert.equal(git(clone, 'rev-parse', 'main').trim(), done.localDoneHead);
+      assert.equal(getTask(id, env)?.merge?.base, git(clone, 'rev-parse', `${done.localDoneHead}~1`).trim(), 'where main was before it landed');
       assert.equal(readFileSync(join(clone, 'member-output.txt'), 'utf8').replace(/\r\n/g, '\n'), 'follow-up handled\n', 'the clone checkout followed the fast-forward');
       assert.equal(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD', 'the worktree went back to the pool, off the branch');
       const after = getTask(id, env)!;

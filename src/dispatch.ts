@@ -67,10 +67,11 @@ export const familyOf = (agent: string, config: Config): string => {
 
 /**
  * A reviewer catches more when it does not think like the builder: of the models a category offers, those of another family, else
- * another model of the same one. An agent nearly out of usage does not count. With no other choice, all of them.
+ * another model of the same one. An agent nearly out of usage does not count while another has some left. With no other choice, all of them.
  */
 function unlikeBuilder<T extends { agent: string; model?: string }>(options: T[], builder: { agent: string; model?: string }, config: Config, load?: AgentLoad): T[] {
-  const usable = options.filter((p) => (load?.headroom(p.agent) ?? 100) >= NEARLY_OUT);
+  const fresh = options.filter((p) => (load?.headroom(p.agent) ?? 100) >= NEARLY_OUT);
+  const usable = fresh.length ? fresh : options;
   const family = usable.filter((p) => familyOf(p.agent, config) !== familyOf(builder.agent, config));
   const model = usable.filter((p) => builder.model && p.model && p.model !== builder.model);
   return family.length ? family : model.length ? model : options;

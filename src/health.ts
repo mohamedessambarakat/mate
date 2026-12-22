@@ -1,5 +1,5 @@
 import { occurrences } from './corrections.ts';
-import { fixOrigins, latencies, possibleRepeats, revertedBuilds, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
+import { latencies, possibleRepeats, readHistory, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,10 +39,10 @@ function report(task: Task, env: NodeJS.ProcessEnv): string {
 /** What git history says about merged work, or why it could not be read: the rest of the report does not depend on it. */
 function traced(project: Project, tasks: Task[], env: NodeJS.ProcessEnv): { reverts: string[]; lines: string[] } {
   try {
-    const reverts = revertedBuilds(project.path, tasks, env);
-    return { reverts, lines: fixOrigins(project.path, tasks, env).map((o) => `Fix ${o.fix} mostly changed lines from ${o.from}`) };
+    const { reverts, origins } = readHistory(project.path, tasks, project.mode === 'local-only', env);
+    return { reverts, lines: origins.map((o) => `Fix ${o.fix} mostly changed lines from ${o.from}`) };
   } catch (err) {
-    return { reverts: [], lines: [`Git history not read: ${(err as Error).message}`] };
+    return { reverts: [], lines: [`Git history not read, so reverts may be missing: ${(err as Error).message}`] };
   }
 }
 
@@ -85,11 +85,20 @@ const isRelease = (t: Task): boolean => t.kind === 'survey' && t.title === relea
 
 /**
  * After a merge: start the release survey of a project that asked for one every so many merges (mate add --release-check), unless one
- * is still open. Returns a line to show, or null when none is due. A survey that cannot start is said, and the next merge tries again.
+ * is still open. Returns a line to show, or null when none is due. It never throws and hardly waits: the merge before it is done, and
+ * its own report and cleanup must not depend on this. What cannot start is said, and the next merge tries again.
  */
 export function dueReleaseCheck(project: Project, env: NodeJS.ProcessEnv): string | null {
   const every = project.releaseCheck;
   if (!every) return null;
+  try {
+    return startDueCheck(project, every, env);
+  } catch (err) {
+    return `release check: not looked at, the next merge tries again: ${(err as Error).message}`;
+  }
+}
+
+function startDueCheck(project: Project, every: number, env: NodeJS.ProcessEnv): string | null {
   return withLock(lockPath('health-' + project.name, env), () => {
     const tasks = listTasks(env).filter(t => t.project === project.name);
     const surveys = tasks.filter(isRelease).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -99,11 +108,11 @@ export function dueReleaseCheck(project: Project, env: NodeJS.ProcessEnv): strin
     if (merged < every) return null;
     try {
       const { task } = spawnMember({ project: project.name, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, {}, env);
-      return `release check: ${merged} merges since the last one, so ${task.id} started`;
+      return `release check: ${merged} merges since the last one, so ${task.id} ${task.status === 'queued' ? 'is queued and starts when a lane is free' : task.status === 'failed' ? `was made but failed to start: ${task.summary ?? 'see mate status'}` : 'started'}`;
     } catch (err) {
       return `release check: due after ${merged} merges, but it could not start: ${(err as Error).message}`;
     }
-  });
+  }, 60_000, 2_000);
 }
 
 export function health(args: string[], env: NodeJS.ProcessEnv): string {
@@ -117,7 +126,8 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
   let tasks = listTasks(env).filter(t => t.project === project);
   const releases = tasks.filter(t => isRelease(t) && ['done','closed'].includes(t.status));
   const path = join(stateDir(env), 'health', project + '.json');
-  return withLock(lockPath('health-' + project, env), () => {
+  // The report itself, which reads git, comes after the lock: a merge waiting to look at release checks must not wait for it.
+  const kept = withLock(lockPath('health-' + project, env), (): string | Health => {
     if (action === 'repair' && args.length === 4) {
       const survey = releases.find(t => t.id === key);
       const finding = slug(value);
@@ -154,8 +164,8 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
       if (!entry) throw new Error('Unknown correction');
       entry.check = slug(value);
     } else if (args.length !== 1) throw new Error('Invalid health command. See mate help.');
-    const result = summary(registered, tasks, data, releases, env);
     if (action) writeJsonAtomic(path, data);
-    return result;
+    return data;
   });
+  return typeof kept === 'string' ? kept : summary(registered, tasks, kept, releases, env);
 }

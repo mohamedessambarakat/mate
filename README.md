@@ -142,7 +142,7 @@ In the mate spec, write each outcome as a Markdown checkbox. For older briefs, c
 Some of it mate works out by itself, from the task records and the clone's git history:
 
 - **Reverts:** a merged build counts as reverted when the default branch has a commit that says so (`This reverts commit <sha>` or `Reverts owner/repo#7`). Record one worded differently with `mate health shop revert <merged-task-id>`.
-- **Where a bug came in:** for the latest merged `fix/` builds, the earlier build that wrote most of the lines the fix changed. It is the likely origin, not proof, and a fix that only adds lines names none.
+- **Where a bug came in:** for the latest merged `fix/` builds, the earlier build that wrote more than half of the lines the fix changed. It is the likely origin, not proof. A fix that only adds lines, or that merged before mate recorded where merges started, names none.
 - **Possible repeats:** two builds sent back with words that describe the same problem, without a tag. `mate send` says so at once. It is a guess and changes nothing until you confirm it: `mate health shop tag <slug> <task-id>...` tags those builds, and then the regression rule under Corrections and affected tests applies.
 - **Hours:** time from start to the last report, split into building and checking, waiting included. Tokens and cost are not measured.
 

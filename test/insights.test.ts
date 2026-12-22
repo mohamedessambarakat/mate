@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects, validateConfig } from '../src/config.ts';
 import { resolveDispatch } from '../src/dispatch.ts';
 import { dueReleaseCheck } from '../src/health.ts';
-import { latencies, sharedWords } from '../src/insights.ts';
+import { latencies, readHistory, sharedWords } from '../src/insights.ts';
+import { VALIDATE_MESSAGE } from '../src/delivery.ts';
+import { lockPath } from '../src/paths.ts';
 import { home, taskDataDir } from '../src/paths.ts';
 import { appendStatus, formatStatusLine } from '../src/status.ts';
 import { getTask, listTasks, saveTask, type Task } from '../src/tasks.ts';
@@ -42,6 +44,9 @@ describe('a review runs on another model than the build', () => {
     assert.equal(resolveDispatch({ category: 'hard', builder: { agent: 'codex', model: 'gpt' } }, on(use), left(99)).agent, 'claude');
     assert.equal(resolveDispatch({ category: 'hard', builder }, on(use), left(3)).model, 'sonnet', 'a family nearly out of usage does not take it');
     assert.equal(resolveDispatch({ category: 'hard', builder }, on(use.slice(0, 1)), left(50)).model, 'opus');
+    const out = { headroom: () => 5, running: () => 0 };
+    assert.equal(resolveDispatch({ category: 'hard', builder }, on(use), out).agent, 'codex', 'all nearly out: still not the builder');
+    assert.equal(resolveDispatch({ category: 'hard', builder }, on(use.slice(0, 2)), out).model, 'sonnet');
   });
 
   it("leaves the user's own choice and every other task alone", () => {
@@ -79,6 +84,56 @@ describe('repeated corrections without a tag', () => {
     assert.deepEqual(sharedWords('The discount rounding drops a cent from the cart total', 'The sidebar overlaps the discount banner on small screens'), []);
   });
 
+  it('needs at least four words, and half of the shorter text', () => {
+    const of = (...w: string[]) => w.join(' ');
+    assert.deepEqual(sharedWords(of('alpha', 'bravo', 'delta', 'gamma'), of('alpha', 'bravo', 'delta', 'gamma')), ['alpha', 'bravo', 'delta', 'gamma']);
+    assert.deepEqual(sharedWords(of('alpha', 'bravo', 'delta'), of('alpha', 'bravo', 'delta')), []);
+    const half = ['alpha', 'bravo', 'delta', 'gamma'];
+    assert.equal(sharedWords(of(...half, 'kilo', 'lima', 'mango', 'tango'), of(...half, 'papa', 'quebec', 'romeo', 'sierra')).length, 4);
+    assert.deepEqual(sharedWords(of(...half, 'kilo', 'lima', 'mango', 'tango', 'whisky'), of(...half, 'papa', 'quebec', 'romeo', 'sierra', 'yankee')), []);
+  });
+
+  it("ignores what mate itself writes, offers only the matching correction's tag, and lists a pair once", () => {
+    const { dir, env, health } = shop();
+    try {
+      for (const id of ['a', 'b', 'c', 'd']) saveTask(task(id, { mode: 'no-mistakes', status: 'done' }), env);
+      const send = (id: string, text: string) => {
+        const r = cli(env, ['send', id, text]);
+        assert.equal(r.code, 0, r.err);
+        return r.out;
+      };
+      for (const id of ['a', 'b']) assert.doesNotMatch(send(id, VALIDATE_MESSAGE), /Reads like/);
+      for (const id of ['c', 'd']) send(id, '[correction:cart-round] totals');
+      for (const id of ['a', 'b']) send(id, '[correction:sidebar-gap] margin');
+      assert.match(readFileSync(join(home(env), 'state', 'tasks', 'b', 'inbox', '002.msg'), 'utf8'), /Regression: sidebar-gap/);
+      assert.doesNotMatch(health().out, /Possible repeat/);
+      send('a', 'The discount rounding drops a cent from the cart total');
+      assert.match(send('c', 'Cart total is a cent short: discount rounding'), /mate health shop tag <slug> a c/, "not a's unrelated sidebar-gap");
+      send('a', 'Discount rounding still drops a cent from the cart total');
+      assert.equal(health().out.match(/Possible repeat in a and c/g)?.length, 1);
+      assert.doesNotMatch(health().out, /Possible repeat in c and a/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('stays quick with many builds', () => {
+    const { dir, env, health } = shop();
+    try {
+      for (let i = 0; i < 250; i++) {
+        saveTask(task(`t${i}`, { mode: 'direct-PR' }), env);
+        const inbox = join(home(env), 'state', 'tasks', `t${i}`, 'inbox');
+        mkdirSync(inbox, { recursive: true });
+        for (let n = 1; n < 5; n++) writeFileSync(join(inbox, `00${n}.msg`), `schema=x\n--\nword${i} thing${n} place${i} other${n} detail${i}\n`);
+      }
+      const start = Date.now();
+      assert.equal(health().code, 0);
+      assert.ok(Date.now() - start < 8000, `${Date.now() - start} ms`);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it('points at the earlier build when a message is sent and in health, and a tag settles it', () => {
     const { dir, env, health } = shop();
     try {
@@ -87,7 +142,7 @@ describe('repeated corrections without a tag', () => {
       const sent = cli(env, ['send', 'two', 'The discount rounding drops a cent from the cart total']);
       assert.match(sent.out, /Reads like a correction on one \(shared: cart, cent, discount, round, total\)\. If it is the same problem: mate health shop tag <slug> one two/);
       assert.doesNotMatch(cli(env, ['send', 'three', 'Move the sidebar toggle to the header']).out, /Reads like/);
-      assert.match(health().out, /Possible repeat in one and two|Possible repeat in two and one/);
+      assert.match(health().out, /Possible repeat in one and two/);
       assert.match(health().out, /Repeated corrections 0/, 'a guess is never counted as a repeat');
       assert.match(health('tag', 'cart-rounding', 'one', 'nope').err, /Expected builds of this project: nope/);
       assert.equal(getTask('one', env)?.corrections, undefined, 'nothing is tagged when one id is wrong');
@@ -132,7 +187,7 @@ describe('what git history says about merged work', () => {
       const second = commit(clone, 'other.js', 'x\n', 'feat: other');
       const fixed = commit(clone, 'total.js', 'const a = 1;\nconst b = 20;\nconst c = 3;\n', 'fix: total');
       const added = commit(clone, 'other.js', 'x\ny\n', 'fix: add');
-      const put = (id: string, branch: string, from: string, head: string) => saveTask(task(id, { mode: 'direct-PR', branch, baseSha: from, merge: merged(head) }), env);
+      const put = (id: string, branch: string, from: string, head: string) => saveTask(task(id, { mode: 'direct-PR', branch, baseSha: from, merge: merged(head, { base: from }) }), env);
       put('total', 'feat/total', base, first);
       put('other', 'feat/other', first, second);
       put('fix-total', 'fix/total', second, fixed);
@@ -140,6 +195,80 @@ describe('what git history says about merged work', () => {
       const out = health().out;
       assert.match(out, /^Fix fix-total mostly changed lines from total$/m);
       assert.doesNotMatch(out, /Fix fix-add/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('history readings do not blame the wrong build', () => {
+  const lines = (n: number, tag: string): string => Array.from({ length: n }, (_, i) => `${tag}${i}\n`).join('');
+
+  it("a commit a rebase brought along is not the build's own", () => {
+    const { dir, env, clone, health } = shop();
+    try {
+      const base = git(clone, 'rev-parse', 'HEAD').trim();
+      const human = commit(clone, 'human.txt', 'h\n', 'feat: by hand');
+      const b = commit(clone, 'b.txt', 'b\n', 'feat: b');
+      saveTask(task('b', { mode: 'direct-PR', branch: 'feat/b', baseSha: base, merge: merged(b, { base: human }) }), env);
+      git(clone, 'revert', '--no-edit', human);
+      git(clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      assert.match(health().out, /Reverts 0 /);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a build with two commits is reverted by either, and a local-only project is read on its own branch', () => {
+    const { dir, env, source, clone, health } = shop();
+    try {
+      assert.equal(cli(env, ['add', source, '--mode', 'local-only']).code, 0);
+      const base = git(clone, 'rev-parse', 'HEAD').trim();
+      const first = commit(clone, 'a.txt', 'a\n', 'feat: a');
+      const head = commit(clone, 'b.txt', 'b\n', 'feat: a, more');
+      saveTask(task('a', { mode: 'local-only', branch: 'feat/a', baseSha: base, merge: merged(head, { base }) }), env);
+      git(clone, 'revert', '--no-edit', first);
+      assert.match(health().out, /Reverts 1 \(100\.0%\): a$/m);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('names an origin only for more than half of the changed lines, in any file name, and runs no converter', () => {
+    const { dir, env, clone, health } = shop();
+    try {
+      const base = commit(clone, 'café.txt', lines(6, 'human'), 'feat: by hand');
+      const a = commit(clone, 'café.txt', lines(6, 'human') + lines(3, 'a'), 'feat: a');
+      const put = (id: string, branch: string, from: string, head: string) => saveTask(task(id, { mode: 'direct-PR', branch, baseSha: from, merge: merged(head, { base: from }) }), env);
+      put('a', 'feat/a', base, a);
+      const one = commit(clone, 'café.txt', lines(6, 'changed') + 'z\n' + 'a1\na2\n', 'fix: mostly by hand');
+      put('fix-hand', 'fix/hand', a, one);
+      const two = commit(clone, 'café.txt', lines(6, 'changed') + 'z\n' + 'y1\ny2\n', 'fix: a');
+      put('fix-a', 'fix/a', one, two);
+      const ran = join(dir, 'ran');
+      const config = join(dir, 'gitconfig');
+      writeFileSync(config, `[diff "x"]\n\ttextconv = "touch '${ran.replaceAll('\\', '/')}'; cat"\n`);
+      writeFileSync(join(clone, '.git', 'info', 'attributes'), '*.txt diff=x\n');
+      const out = cli({ ...env, GIT_CONFIG_GLOBAL: config }, ['health', 'shop']).out;
+      assert.match(out, /^Fix fix-a mostly changed lines from a$/m);
+      assert.doesNotMatch(out, /Fix fix-hand/);
+      assert.equal(existsSync(ran), false);
+      assert.equal(health().code, 0);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('gives up on a history it cannot read in time, and health says so', () => {
+    const { dir, env, clone } = shop();
+    try {
+      saveTask(task('a', { mode: 'direct-PR', branch: 'feat/a', merge: merged(git(clone, 'rev-parse', 'HEAD').trim()) }), env);
+      assert.throws(() => readHistory(clone, listTasks(env), false, env, 0), /too long to read in time/);
+      git(clone, 'config', 'core.fsmonitor', 'touch x');
+      const r = cli(env, ['health', 'shop']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Git history not read, so reverts may be missing: /);
+      assert.match(r.out, /Merged 1/);
     } finally {
       cleanup(dir);
     }
@@ -204,12 +333,38 @@ describe('release checks after merges', () => {
   });
 });
 
+it('a merge is reported and cleaned up even when the release check cannot look, and a full crew only queues it', () => {
+  const { dir, env, source } = shop();
+  try {
+    assert.equal(cli(env, ['add', source, '--release-check', '1']).code, 0);
+    const lock = lockPath('health-shop', env);
+    mkdirSync(join(lock, '..'), { recursive: true });
+    writeFileSync(lock, `${process.pid} held`);
+    saveTask(task('m', { mode: 'direct-PR', status: 'done', merge: merged('a'.repeat(40)) }), env);
+    const start = Date.now();
+    const r = cli(env, ['land', 'm']);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /release check: not looked at, the next merge tries again: Timed out/);
+    assert.equal(getTask('m', env)?.status, 'closed');
+    assert.ok(Date.now() - start < 15_000);
+    rmSync(lock);
+    const file = join(home(env), 'config', 'config.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), projectCapacity: { shop: 1 } }));
+    saveTask(task('busy', { mode: 'direct-PR', status: 'running', pid: process.pid, startedAt: new Date().toISOString() }), env);
+    assert.match(cli(env, ['land', 'm']).out, /so release-verification is queued and starts when a lane is free/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
 it('health splits the hours between building and checking', () => {
   const { dir, env, health } = shop();
   try {
     const start = Date.parse('2026-01-01T00:00:00.000Z') / 1000;
     saveTask(task('build', { mode: 'direct-PR' }), env);
     saveTask(task('review', { reviewOf: 'build', role: 'reviewer' }), env);
+    saveTask(task('research', { kind: 'survey', role: 'researcher' }), env);
+    appendStatus('research', formatStatusLine('done', 'x', { at: start + 9 * 3600 }), env);
     saveTask(task('open', { mode: 'direct-PR', status: 'running' }), env);
     appendStatus('build', formatStatusLine('done', 'first', { at: start + 3600 }), env);
     appendStatus('build', formatStatusLine('done', 'second', { at: start + 3 * 3600 }), env);

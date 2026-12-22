@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { correctionKey, withoutInstruction } from './corrections.ts';
+import { VALIDATE_MESSAGE } from './delivery.ts';
 import { assertConfigSafe } from './git.ts';
 import { taskDir } from './paths.ts';
 import { run } from './proc.ts';
@@ -25,10 +27,11 @@ function words(text: string): Set<string> {
 }
 
 /** The words two texts share, when they are enough to suspect the same problem; else none. */
-export function sharedWords(a: string, b: string): string[] {
-  const [x, y] = [words(a), words(b)];
-  const shared = [...x].filter((w) => y.has(w)).sort();
-  return shared.length >= 4 && shared.length / Math.min(x.size, y.size) >= 0.5 ? shared : [];
+export const sharedWords = (a: string, b: string): string[] => shared(words(a), words(b));
+
+function shared(x: Set<string>, y: Set<string>): string[] {
+  const both = [...x].filter((w) => y.has(w)).sort();
+  return both.length >= 4 && both.length / Math.min(x.size, y.size) >= 0.5 ? both : [];
 }
 
 /** The build a task's corrections belong to: a review speaks about the build it read. */
@@ -48,21 +51,48 @@ function corrections(t: Task, env: NodeJS.ProcessEnv): string[] {
   });
 }
 
-export interface Repeat {
-  builds: [string, string];
-  shared: string[];
-  /** A tag one of the two builds already carries. */
+interface Correction {
+  build: string;
+  words: Set<string>;
   tag?: string;
 }
 
-/** An earlier correction on another build of the project that reads like `text`. */
+/** Every pair is compared, so only the latest corrections of a project count. */
+const MAX_CORRECTIONS = 300;
+
+/** The corrections of these tasks, oldest first, each read once. What mate itself wrote into a message says nothing about the problem. */
+function readCorrections(tasks: Task[], env: NodeJS.ProcessEnv): Correction[] {
+  return tasks
+    .flatMap((t) => corrections(t, env).map((text) => ({ build: buildOf(t), text: withoutInstruction(text).trim() })))
+    .filter((c) => c.text !== VALIDATE_MESSAGE)
+    .slice(-MAX_CORRECTIONS)
+    .map((c) => {
+      const tag = correctionKey(c.text);
+      return { build: c.build, words: words(c.text), ...(tag ? { tag } : {}) };
+    });
+}
+
+export interface Repeat {
+  builds: [string, string];
+  shared: string[];
+  /** The tag one of the two corrections already carries. */
+  tag?: string;
+}
+
+function repeat(a: Correction, b: Correction): Repeat | null {
+  if (a.build === b.build || (a.tag && b.tag)) return null;
+  const both = shared(a.words, b.words);
+  const tag = a.tag ?? b.tag;
+  return both.length ? { builds: [a.build, b.build].sort() as [string, string], shared: both, ...(tag ? { tag } : {}) } : null;
+}
+
+/** An earlier correction on another build of the project that reads like `text`, the latest first. */
 export function repeatOf(build: string, text: string, tasks: Task[], env: NodeJS.ProcessEnv): Repeat | null {
-  for (const t of [...tasks].reverse()) {
-    if (buildOf(t) === build) continue;
-    for (const said of corrections(t, env)) {
-      const shared = sharedWords(text, said);
-      if (shared.length) return { builds: [buildOf(t), build], shared, ...(t.corrections?.length ? { tag: t.corrections[0] } : {}) };
-    }
+  if (text.trim() === VALIDATE_MESSAGE) return null;
+  const now = { build, words: words(text) };
+  for (const before of readCorrections(tasks, env).reverse()) {
+    const hit = repeat(before, now);
+    if (hit) return hit;
   }
   return null;
 }
@@ -71,46 +101,66 @@ export function repeatOf(build: string, text: string, tasks: Task[], env: NodeJS
 export function possibleRepeats(tasks: Task[], env: NodeJS.ProcessEnv): Repeat[] {
   const tags = (build: string): string[] => tasks.filter((t) => buildOf(t) === build).flatMap((t) => t.corrections ?? []);
   const found = new Map<string, Repeat>();
-  tasks.forEach((t, i) => {
-    for (const said of corrections(t, env)) {
-      const hit = repeatOf(buildOf(t), said, tasks.slice(0, i), env);
-      if (hit && !tags(hit.builds[0]).some((tag) => tags(hit.builds[1]).includes(tag))) found.set(hit.builds.join(' '), hit);
+  const all = readCorrections(tasks, env);
+  all.forEach((later, i) => {
+    for (const earlier of all.slice(0, i)) {
+      const hit = repeat(earlier, later);
+      if (hit && !found.has(hit.builds.join(' '))) found.set(hit.builds.join(' '), hit);
     }
   });
-  return [...found.values()];
+  return [...found.values()].filter((r) => !tags(r.builds[0]).some((tag) => tags(r.builds[1]).includes(tag)));
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+type Git = (...args: string[]) => string | null;
+
+/** All the time one health report gives git. Past it a read counts as unreadable, so a huge history costs seconds, not minutes. */
+const HISTORY_MS = 15_000;
+
 /** Reads of one clone's history, with the real objects and none of the clone's own programs. */
-function history(repo: string, env: NodeJS.ProcessEnv): (...args: string[]) => string | null {
+function history(repo: string, env: NodeJS.ProcessEnv, budgetMs = HISTORY_MS): Git {
   assertConfigSafe(['-C', repo], repo, repo, env);
+  const end = Date.now() + budgetMs;
   return (...args) => {
-    const r = run('git', ['-C', repo, '--no-replace-objects', ...args], { env });
+    const left = end - Date.now();
+    if (left <= 0) throw new Error('it is too long to read in time');
+    const r = run('git', ['-C', repo, '--no-replace-objects', '-c', 'core.quotePath=false', ...args], { env, timeoutMs: left });
     return r.error || r.status !== 0 ? null : r.stdout;
   };
 }
 
-/** The merged build a commit came from: its recorded merge, or one of the commits it brought in. */
-function builder(sha: string, landed: Task[], git: (...args: string[]) => string | null): Task | undefined {
-  return (
-    landed.find((t) => t.merge?.commit === sha || t.merge?.head === sha) ??
-    landed.find((t) => t.baseSha && SHA.test(t.baseSha) && git('merge-base', '--is-ancestor', sha, t.merge!.head) !== null && git('merge-base', '--is-ancestor', sha, t.baseSha) === null)
-  );
+/**
+ * Which merged build brought a commit in: its recorded merge or, where the merge recorded the default branch's tip from before it,
+ * a commit it added on top of that. A build's own start (baseSha) would not do: after a rebase its branch holds other people's commits too.
+ */
+function builders(landed: Task[], git: Git): (sha: string) => string | undefined {
+  const ids = new Map<string, string>();
+  for (const t of landed) for (const sha of [t.merge!.commit, t.merge!.head]) if (sha) ids.set(sha, t.id);
+  let read = false;
+  return (sha) => {
+    if (!ids.has(sha) && !read) {
+      read = true;
+      for (const t of landed) {
+        const { base, head } = t.merge!;
+        if (!SHA.test(base ?? '') || !SHA.test(head)) continue;
+        for (const own of (git('rev-list', '--max-count=500', head, `^${base}`) ?? '').split('\n')) if (own && !ids.has(own)) ids.set(own, t.id);
+      }
+    }
+    return ids.get(sha);
+  };
 }
 
 /** Merged builds the default branch later reverted, as git and GitHub word it ("This reverts commit <sha>", "Reverts owner/repo#7"). */
-export function revertedBuilds(repo: string, tasks: Task[], env: NodeJS.ProcessEnv): string[] {
-  const landed = tasks.filter((t) => t.merge);
-  const def = defaultBranch(repo);
-  if (!landed.length || !def) return [];
-  const git = history(repo, env);
-  const ref = git('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${def}`) === null ? `refs/heads/${def}` : `refs/remotes/origin/${def}`;
+function revertedBuilds(def: string, landed: Task[], localOnly: boolean, git: Git, builder: (sha: string) => string | undefined): string[] {
+  // A local-only project lands on the clone's own branch; the others land on origin.
+  const origin = `refs/remotes/origin/${def}`;
+  const ref = localOnly || git('rev-parse', '--verify', '--quiet', origin) === null ? `refs/heads/${def}` : origin;
   const log = git('log', '-n', '500', '-i', '-E', '--grep=^This reverts commit [0-9a-f]{40}', '--grep=^Reverts [^ ]*#[0-9]+', '--format=%B', ref) ?? '';
   const ids = new Set<string>();
   for (const [, sha] of log.matchAll(/^This reverts commit ([0-9a-f]{40,64})/gim)) {
-    const t = builder(sha as string, landed, git);
-    if (t) ids.add(t.id);
+    const id = builder(sha as string);
+    if (id) ids.add(id);
   }
   for (const [, slug, number] of log.matchAll(/^Reverts ([\w.-]+\/[\w.-]+)?#(\d+)/gim)) {
     const t = landed.find((x) => (x.merge?.url ?? x.pr ?? '').toLowerCase().endsWith(`${slug ? `/${slug.toLowerCase()}` : ''}/pull/${number}`));
@@ -124,20 +174,17 @@ const MAX_FIXES = 10;
 const MAX_PLACES = 60;
 
 /**
- * For each merged fix, the earlier build that wrote most of the lines it changed or removed: where the bug most likely came in. A
- * fix that only adds lines says nothing about that, and neither do lines no build here wrote.
+ * For each merged fix, the earlier build that wrote most of the lines it changed or removed: where the bug most likely came in. Named
+ * only when it wrote more than half of them, counting lines no build here wrote; a fix that only adds lines names none.
  */
-export function fixOrigins(repo: string, tasks: Task[], env: NodeJS.ProcessEnv): { fix: string; from: string }[] {
-  const landed = tasks.filter((t) => t.merge);
-  const fixes = landed.filter((t) => t.branch?.startsWith('fix/') && SHA.test(t.baseSha ?? '') && SHA.test(t.merge!.head)).slice(-MAX_FIXES);
-  if (!fixes.length || landed.length < 2) return [];
-  const git = history(repo, env);
+function fixOrigins(landed: Task[], git: Git, builder: (sha: string) => string | undefined): { fix: string; from: string }[] {
+  const fixes = landed.filter((t) => t.branch?.startsWith('fix/') && SHA.test(t.merge!.base ?? '') && SHA.test(t.merge!.head)).slice(-MAX_FIXES);
   return fixes.flatMap((fix) => {
-    const others = landed.filter((t) => t.id !== fix.id);
-    const base = git('merge-base', fix.baseSha as string, fix.merge!.head)?.trim();
+    const base = git('merge-base', fix.merge!.base as string, fix.merge!.head)?.trim();
     const diff = base && git('diff', '-U0', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', base, fix.merge!.head, '--');
     if (!base || !diff) return [];
-    const lines = new Map<string, number>();
+    const byBuild = new Map<string, number>();
+    let total = 0;
     let file: string | null = null;
     let places = 0;
     for (const line of diff.split('\n')) {
@@ -146,17 +193,26 @@ export function fixOrigins(repo: string, tasks: Task[], env: NodeJS.ProcessEnv):
       const at = file !== null && /^@@ -(\d+)(?:,(\d+))? \+/.exec(line);
       const count = at ? Number(at[2] ?? 1) : 0;
       if (!at || !count || ++places > MAX_PLACES) continue;
-      const blame = git('blame', '--porcelain', '-L', `${at[1]},+${count}`, base, '--', file as string) ?? '';
-      for (const [, sha] of blame.matchAll(/^([0-9a-f]{40,64}) \d+ \d+/gm)) lines.set(sha as string, (lines.get(sha as string) ?? 0) + 1);
-    }
-    const byBuild = new Map<string, number>();
-    for (const [sha, n] of lines) {
-      const t = builder(sha, others, git);
-      if (t) byBuild.set(t.id, (byBuild.get(t.id) ?? 0) + n);
+      const blame = git('blame', '--porcelain', '--no-textconv', '-L', `${at[1]},+${count}`, base, '--', file as string) ?? '';
+      for (const [, sha] of blame.matchAll(/^([0-9a-f]{40,64}) \d+ \d+/gm)) {
+        total++;
+        const id = builder(sha as string);
+        if (id && id !== fix.id) byBuild.set(id, (byBuild.get(id) ?? 0) + 1);
+      }
     }
     const top = [...byBuild].sort((a, b) => b[1] - a[1])[0];
-    return top ? [{ fix: fix.id, from: top[0] }] : [];
+    return top && top[1] * 2 > total ? [{ fix: fix.id, from: top[0] }] : [];
   });
+}
+
+/** What the clone's history says about its merged builds. Throws when it cannot be read, or not in time. */
+export function readHistory(repo: string, tasks: Task[], localOnly: boolean, env: NodeJS.ProcessEnv, budgetMs?: number): { reverts: string[]; origins: { fix: string; from: string }[] } {
+  const landed = tasks.filter((t) => t.merge);
+  const def = defaultBranch(repo);
+  if (!landed.length || !def) return { reverts: [], origins: [] };
+  const git = history(repo, env, budgetMs);
+  const builder = builders(landed, git);
+  return { reverts: revertedBuilds(def, landed, localOnly, git, builder), origins: fixOrigins(landed, git, builder) };
 }
 
 /** A slowdown counts from this many percent, unless the project sets its own limit (mate add --slowdown-limit). */
@@ -179,14 +235,15 @@ export function latencies(report: string, limit = SLOWDOWN_LIMIT): Latency[] {
   });
 }
 
-/** Hours from a task's start to its last done report, for building and for checking. Waiting is in it; tokens and money are not. */
+/** Hours from a task's start to its last done report: builds, and what checked them (reviews and enduser surveys). Waiting is in it; tokens and money are not. */
 export function timeSpent(tasks: Task[], env: NodeJS.ProcessEnv): { building: number; checking: number } {
   const spent = { building: 0, checking: 0 };
   for (const t of tasks) {
     const done = readStatus(t.id, env).filter((e) => e.state === 'done' && e.at !== null).at(-1)?.at;
     const from = Date.parse(t.createdAt) / 1000;
-    if (!done || !(done > from)) continue;
-    spent[t.reviewOf || t.role === 'enduser' ? 'checking' : 'building'] += (done - from) / 3600;
+    const checking = t.reviewOf || (t.kind === 'survey' && t.role === 'enduser');
+    if (!done || !(done > from) || (!checking && !t.mode)) continue;
+    spent[checking ? 'checking' : 'building'] += (done - from) / 3600;
   }
   return spent;
 }
