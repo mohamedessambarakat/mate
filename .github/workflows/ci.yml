@@ -31,20 +31,26 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          full='{"os":["ubuntu-latest","macos-latest"],"node":["24"],"include":[{"os":"ubuntu-latest","node":"24.3.0"}]}'
-          linux='{"os":["ubuntu-latest"],"node":["24"]}'
+          # The oldest supported Node is the slowest job, so it runs in two shards.
+          ubuntu='{"os":"ubuntu-latest","node":"24","shard":"1/1"}'
+          oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/2"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/2"}'
+          full="{\"include\":[$ubuntu,$oldest,{\"os\":\"macos-latest\",\"node\":\"24\",\"shard\":\"1/1\"}]}"
+          nomac="{\"include\":[$ubuntu,$oldest]}"
+          linux="{\"include\":[$ubuntu]}"
           # A missing, failed, or unexpected classifier result uses the full matrix.
           lane=full
           classifier="$RUNNER_TEMP/classify-ci.mjs"
           if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:.github/classify-ci.mjs" > "$classifier"; then
             if result=$(node "$classifier"); then
-              case "$result" in skip|linux|full) lane="$result" ;; esac
+              case "$result" in skip|linux|nomac|full) lane="$result" ;; esac
             fi
           fi
           case "$lane" in
             skip)  run=false; matrix="$linux"; windows=false ;;
             linux) run=true; matrix="$linux"; windows=false ;;
+            nomac) run=true; matrix="$nomac"; windows=true ;;
             full)  run=true; matrix="$full"; windows=true ;;
           esac
           {
@@ -76,7 +82,7 @@ jobs:
         run: node --test test/brand.test.ts test/readme.test.ts
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: node --test --test-shard=${{ matrix.shard }} "test/*.test.ts"
       - name: Install globally and run
         shell: bash
         run: |

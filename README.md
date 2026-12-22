@@ -110,7 +110,7 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Supervision.** A zero-token watcher, armed by mate's Stop hook at every turn end while work is open, sleeps on the fleet and wakes mate only for something actionable: a status event, a crew member that stopped responding, a registered check, a pull request whose CI turned red or green or that was merged or closed on GitHub, or a periodic heartbeat. Wakes go through a durable queue that mate drains and acknowledges, so a restart never loses one. The turn-end guard stops a turn from ending blind while work is under way.
 
-**Automatic review.** Every automatic landing needs a separate reviewer on the clean accepted commit. With `categories` in `config.json`, mate gives the review to another model family than the one that built the work, else to another model of the same family, and says which it got. An agent nearly out of usage is passed over, and `--agent` or `--model` still wins. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
+**Automatic review.** Every landing needs a separate reviewer on the clean accepted commit, except one that changes only documentation (`README.md` and the text and images under `docs/`, without the feature map) and is not marked high risk. With `categories` in `config.json`, mate gives the review to another model family than the one that built the work, else to another model of the same family, and says which it got. An agent nearly out of usage is passed over, and `--agent` or `--model` still wins. The reviewer reports `PASS - INTERNAL - <evidence>` or `PASS - UI - <evidence>`. User-facing changes and known UI paths also require an enduser to report `PASS - <evidence>`. Spawn again after any commit change. Remote and pipeline revisions use an isolated local checkout when the original worktree is unavailable or differs. Approval never replaces the independent review.
 
 ### Corrections and affected tests
 
@@ -223,7 +223,7 @@ mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes

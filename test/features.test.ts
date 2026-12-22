@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
-import { checkFeatureEvidence, affectedTests, runAffectedTests, selectTests } from '../src/features.ts';
+import { checkFeatureEvidence, affectedTests, reviewRevision, runAffectedTests, selectTests } from '../src/features.ts';
 import { memberPrompt } from '../src/squad.ts';
 import { claimTaskDir, requireTask, saveTask, type Task } from '../src/tasks.ts';
 import { cli, cleanup, git, makeHome, makeRepo } from './helpers.ts';
@@ -118,6 +118,77 @@ it('selects affected and adjacent tests across commits and untracked files and e
     assert.throws(() => affectedTests(cwd, base), /test path/);
     write(featureMap, table.replace('cart.test.js', 'node --test'));
     assert.throws(() => affectedTests(cwd, base), /test path/);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+it('compares only the build\'s own changes after a rebase, a merge or no move at all', () => {
+  const { dir, env } = makeHome();
+  try {
+    const cwd = makeRepo(join(dir, 'repo'));
+    const commit = (file: string) => {
+      writeFileSync(join(cwd, file), file);
+      git(cwd, 'add', '.');
+      git(cwd, 'commit', '-qm', file);
+      return git(cwd, 'rev-parse', 'HEAD').trim();
+    };
+    const main = git(cwd, 'symbolic-ref', '--short', 'HEAD').trim();
+    const start = git(cwd, 'rev-parse', 'HEAD').trim();
+    const compared = (head: string) => {
+      const { base } = reviewRevision({ repo: cwd, baseSha: start } as Task, head, env);
+      return git(cwd, 'diff', '--name-only', base!, head).trim().split(/\r?\n/);
+    };
+    git(cwd, 'checkout', '-qb', 'build');
+    const original = commit('mine.txt');
+    git(cwd, 'checkout', '-q', main);
+    commit('theirs.txt');
+    assert.deepEqual(compared(original), ['mine.txt']);
+    git(cwd, 'checkout', '-q', 'build');
+    git(cwd, 'merge', '-q', '--no-edit', main);
+    assert.deepEqual(compared(git(cwd, 'rev-parse', 'HEAD').trim()), ['mine.txt']);
+    git(cwd, 'reset', '-q', '--hard', original);
+    git(cwd, 'rebase', '-q', main);
+    const rebased = git(cwd, 'rev-parse', 'HEAD').trim();
+    assert.deepEqual(compared(rebased), ['mine.txt']);
+    git(cwd, 'checkout', '-q', main);
+    git(cwd, 'merge', '-q', '--ff-only', 'build');
+    assert.equal(reviewRevision({ repo: cwd, baseSha: start } as Task, rebased, env).base, start, 'landed work still has something to compare');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+it('reuses a preflight pass for done only at the same clean commit', () => {
+  const { dir, env } = makeHome();
+  try {
+    const cwd = makeRepo(join(dir, 'repo'));
+    const log = join(dir, 'runs.log');
+    const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').length : 0);
+    const start = git(cwd, 'rev-parse', 'HEAD').trim();
+    mkdirSync(join(cwd, 'docs'));
+    writeFileSync(join(cwd, 'docs/FEATURE-MAP.md'), '| Feature | Files | Tests | Related |\n| --- | --- | --- | --- |\n| Cart | cart.txt | cart.test.js | |');
+    writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    writeFileSync(join(cwd, 'cart.test.js'), `process.getBuiltinModule('fs').appendFileSync(${JSON.stringify(log)}, 'x');`);
+    writeFileSync(join(cwd, 'cart.txt'), 'one');
+    git(cwd, 'add', '.');
+    git(cwd, 'commit', '-qm', 'cart');
+    claimTaskDir('build', env);
+    saveTask({ id: 'build', mode: 'direct-PR', cwd, worktree: cwd, baseSha: start } as Task, env);
+    const crew = { ...env, MATE_TASK: 'build' };
+    const done = () => cli(crew, ['report', 'done', 'PR https://github.com/example/shop/pull/1'], '', cwd).out;
+    assert.equal(cli(crew, ['preflight'], '', cwd).code, 0);
+    assert.equal(runs(), 1);
+    assert.match(done(), /Passed affected tests: cart.test.js/);
+    assert.equal(runs(), 1, 'the recorded pass stands');
+    appendFileSync(join(cwd, 'cart.txt'), 'two');
+    done();
+    assert.equal(runs(), 2, 'a changed worktree runs again');
+    git(cwd, 'commit', '-qam', 'more');
+    done();
+    assert.equal(runs(), 3, 'a new commit runs again');
+    cli(crew, ['preflight'], '', cwd);
+    assert.equal(runs(), 4, 'an explicit preflight always runs');
   } finally {
     cleanup(dir);
   }

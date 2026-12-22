@@ -136,8 +136,8 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
       : ` Running the app is fine; its build output and installed packages are not your changes.`;
     if (t.reviewHead) {
-      const revision = reviewRevision(getTask(t.reviewOf, env), t.reviewHead);
-      if (revision.base) parts.push(`Pinned comparison in this checkout: \`git --no-replace-objects diff --no-ext-diff --no-textconv ${revision.base} ${t.reviewHead} --\` (build starting commit to accepted commit).`);
+      const revision = reviewRevision(getTask(t.reviewOf, env), t.reviewHead, env);
+      if (revision.base) parts.push(`Pinned comparison in this checkout: \`git --no-replace-objects diff --no-ext-diff --no-textconv ${revision.base} ${t.reviewHead} --\` (where the build's own changes start, to the accepted commit).`);
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
@@ -1238,7 +1238,7 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (t.remote?.pending) lines.push(`inbox:   ${t.remote.pending} message${t.remote.pending === 1 ? '' : 's'} not acknowledged (on ${t.machine})`);
   if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead}` : ''}`);
   const accepted = t.prHead ?? t.localDoneHead;
-  const tested = accepted ? reviewRevision(t, accepted).tests : undefined;
+  const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
   if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})`);
   return lines;

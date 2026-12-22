@@ -1,37 +1,12 @@
-import { reportStatus } from '../src/report.ts';
-import { assertReviewed } from '../src/reviews.ts';
-import { reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { codeRoot } from '../src/paths.ts';
-import { getTask } from '../src/tasks.ts';
-import { cleanup, cli, ghCalls, git, idFrom, waitFor } from './helpers.ts';
-import { seed, prProject, BRIEF, BRANCH, openPr } from './safety-fixture.ts';
+import { cleanup } from './helpers.ts';
+import { BRANCH } from './safety-fixture.ts';
+
+import { ready, merge, REFUSED, nothingMerged, RUN, URL } from './yolo-fixture.ts';
 
 describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run for the head', () => {
-  const fakeNm = join(codeRoot, 'test', 'fake-no-mistakes.mjs');
-  const NM = BRIEF.replace('write the member output file', 'write the member output file MODE:nmship');
-  const URL = 'https://github.com/example/repo/pull/7';
-  const RUN = `${BRANCH}|${URL}`;
-
-  /** A yolo no-mistakes project with an accepted done. Merges run with `run` (the fake's environment) on top of it. */
-  async function ready(mode = 'no-mistakes') {
-    const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode);
-    writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
-    const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], mode === 'no-mistakes' ? NM : BRIEF).out);
-    const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
-    assert.equal(t.status, 'done', t.summary);
-    return { p, id, head: git(p.bare, 'rev-parse', BRANCH).trim() };
-  }
-  const merge = (p: { env: NodeJS.ProcessEnv }, id: string, more: NodeJS.ProcessEnv, ...args: string[]) => cli({ ...p.env, ...more }, ['merge', id, ...args]);
-  const REFUSED = /refusing a yolo self-merge of .*: .*Ask the user; only with an explicit pipeline waiver run `mate merge .* --approved --expected-head <sha> --waive-pipeline`\. Nothing was merged\./s;
-  const nothingMerged = (p: { env: NodeJS.ProcessEnv; dir: string }, id: string) => {
-    assert.equal(getTask(id, p.env)?.merge, undefined, 'nothing was recorded');
-    assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
-  };
-
   it('refuses when no-mistakes shows no run of the branch at this head, in either status shape', async () => {
     const { p, id } = await ready();
     try {
@@ -119,66 +94,6 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
           nothingMerged(p, id);
         }
       }
-    } finally {
-      cleanup(p.dir);
-    }
-  });
-
-  it('merges when a passed run of this branch and PR is at the head, in either status shape; a run still in its CI monitor counts once pushed; another run\'s block in the answer is ignored', async () => {
-    const monitoring = { FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none', FAKE_NM_STEP_CI: 'running' };
-    for (const more of [{}, { FAKE_NM_RUN_MODE: 'table' }, monitoring, { FAKE_NM_STEP_CI: 'skipped' }, { FAKE_NM_OUTCOME: 'checks-passed' }, { FAKE_NM_RUN_MODE: 'table', FAKE_NM_ID_MISMATCH: '1' }]) {
-      const { p, id, head } = await ready();
-      try {
-        reviewed(p.env, id);
-        const r = merge(p, id, { FAKE_NM_RUN: RUN, ...more });
-        assert.equal(r.code, 0, `${JSON.stringify(more)}: ${r.err}`);
-        assert.match(r.out, /no-mistakes: review passed for head /);
-        assert.match(r.out, /authority: yolo/);
-        assert.equal(getTask(id, p.env)?.merge?.head, head);
-      } finally {
-        cleanup(p.dir);
-      }
-    }
-  });
-
-  it('approval alone cannot waive missing pipeline proof', async () => {
-    const { p, id, head } = await ready();
-    try {
-      reviewed(p.env, id);
-      assert.match(merge(p, id, {}, '--approved', '--expected-head', head).err, /waive-pipeline/);
-      nothingMerged(p, id);
-      const r = merge(p, id, {}, '--approved', '--expected-head', head, '--waive-pipeline');
-      assert.equal(r.code, 0, r.err);
-      assert.equal(getTask(id, p.env)?.merge?.authority, 'user');
-      assert.equal(getTask(id, p.env)?.merge?.head, head);
-    } finally {
-      cleanup(p.dir);
-    }
-  });
-
-  it('direct-PR yolo requires independent review even on green CI', async () => {
-    const { p, id } = await ready('direct-PR');
-    try {
-      assert.match(merge(p, id, {}).err, /independent review/);
-      reviewed(p.env, id);
-      const build = getTask(id, p.env)!;
-      const head = build.prHead!;
-      assert.throws(() => assertReviewed(build, 'a'.repeat(40), p.env, []), /independent review/);
-      assert.throws(() => assertReviewed(build, head, p.env, ['src/View.tsx']), /enduser/);
-      const subject = { project: build.project, cwd: build.cwd, reviewOf: id, reviewHead: head };
-      seed(p.env, 'second-review', { ...subject, role: 'reviewer' });
-      reportStatus('second-review', 'done', 'FAIL - stale total', {}, p.env);
-      assert.throws(() => assertReviewed(build, head, p.env, []), /independent review/);
-      reportStatus('second-review', 'done', 'PASS - UI - confirmed total', {}, p.env);
-      assert.throws(() => assertReviewed(build, head, p.env, []), /enduser/);
-      seed(p.env, 'browser-review', { ...subject, role: 'enduser' });
-      reportStatus('browser-review', 'done', 'FAIL - wrong total', {}, p.env);
-      assert.throws(() => assertReviewed(build, head, p.env, []), /enduser/);
-      reportStatus('browser-review', 'done', 'PASS - confirmed in browser', {}, p.env);
-      const r = merge(p, id, {});
-      assert.equal(r.code, 0, r.err);
-      assert.doesNotMatch(r.out, /no-mistakes:/);
-      assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
     } finally {
       cleanup(p.dir);
     }

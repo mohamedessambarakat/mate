@@ -23,32 +23,48 @@ it('classifies real tree diffs using the full matrix for ambiguous or OS-sensiti
     git('commit', '-qm', title);
     return git('rev-parse', 'HEAD');
   };
-  function classify(base, head) {
-    const result = spawnSync(process.execPath, [classifier], { cwd, env: { ...process.env, BASE: base, HEAD: head }, encoding: 'utf8' });
+  function classify(base, head, event = 'pull_request') {
+    const result = spawnSync(process.execPath, [classifier], { cwd, env: { ...process.env, BASE: base, HEAD: head, EVENT: event }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   }
 
   try {
     git('init', '-q', '-b', 'main');
-    for (const path of ['src/terminal.ts', 'README.md', 'LICENSE', 'docs/FEATURE-MAP.md']) write(path);
+    for (const path of ['src/plain.ts', 'README.md', 'LICENSE', 'docs/FEATURE-MAP.md']) write(path);
     const policySources = new Map(['src/risky.ts', 'src/commit.ts'].map((path) => [path, readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')]));
     for (const [path, source] of policySources) write(path, source);
+    write('src/shell.ts', 'export const shell = process.platform;\nexport const total = 1;');
+    write('src/terminal.ts');
     const base = commit('base');
-    const route = (expected, edit) => {
+    const route = (expected, edit, onMain = expected) => {
       git('checkout', '--detach', '-q', base);
       edit();
-      assert.equal(classify(base, commit(expected)), expected);
+      const head = commit(expected);
+      assert.equal(classify(base, head), expected);
+      assert.equal(classify(base, head, 'push'), onMain);
     };
     route('skip', () => write('docs/plans/work.md'));
     for (const path of ['README.md', 'LICENSE', 'docs/FEATURE-MAP.md', 'roles/example.md']) {
       route('linux', () => write(path, 'updated'));
     }
     for (const [path, source] of policySources) route('linux', () => write(path, `${source}\n// Edited policy.\n`));
-    for (const source of ["import fs from 'node:fs';", 'export const platform = process.platform;', "export const order = 'a'.localeCompare('b');"]) {
-      route('full', () => write('src/risky.ts', source));
+    for (const source of ["import fs from 'node:fs';", "export const order = 'a'.localeCompare('b');"]) {
+      route('nomac', () => write('src/risky.ts', source), 'full');
     }
-    for (const path of ['src/terminal.ts', 'src/new.ts', 'test/unit.test.ts', 'package.json', '.github/classify-ci.mjs', 'prompts/entry.js', 'docs/unknown.js']) {
+    route('full', () => write('src/risky.ts', 'export const platform = process.platform;'));
+    for (const path of ['src/plain.ts', 'src/new.ts', 'test/unit.test.ts']) {
+      route('nomac', () => { write('README.md', 'updated'); write(path, 'export const total = 1;'); write('docs/note.md'); }, 'full');
+    }
+    for (const source of ['if (process.platform === "win32") run();', "import { spawn } from 'node:child_process';", 'chmodSync(file, 0o755);']) {
+      route('full', () => write('src/new.ts', source));
+      route('nomac', () => write('test/new.test.ts', source), 'full');
+    }
+    route('full', () => write('src/proc.ts', 'export const total = 1;'));
+    // Removing the OS-specific part still changes it.
+    route('full', () => write('src/shell.ts', 'export const total = 1;'));
+    route('nomac', () => write('src/shell.ts', 'export const shell = process.platform;\nexport const total = 2;'), 'full');
+    for (const path of ['package.json', '.github/classify-ci.mjs', 'prompts/entry.js', 'docs/unknown.js']) {
       route('full', () => { write('src/risky.ts', 'updated'); write(path, 'updated'); });
     }
     route('full', () => git('mv', 'src/terminal.ts', 'docs/terminal.md'));

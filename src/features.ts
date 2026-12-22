@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertConfigSafe } from './git.ts';
-import { runOrThrow } from './proc.ts';
+import { run, runOrThrow } from './proc.ts';
+import { defaultBranch } from './projects.ts';
 import { mutateTask, requireTask, type Task } from './tasks.ts';
 
 const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(s => s.trim());
@@ -76,28 +77,48 @@ function cleanHead(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   if (commitId.test(head)) return head;
 }
 
+/**
+ * Where the build's own changes start: its merge base with the default branch once a rebase or merge moved it past the starting
+ * commit, so other people's landed work is not reviewed as the build's. The starting commit when that cannot be told.
+ */
+function comparisonBase(repo: string | null, start: string, head: string, env: NodeJS.ProcessEnv): string {
+  const def = repo && defaultBranch(repo);
+  if (!def) return start;
+  const git = (...args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args], { env });
+  const remote = `refs/remotes/origin/${def}`;
+  const ref = git('show-ref', '--verify', '--quiet', remote).status === 0 ? remote : `refs/heads/${def}`;
+  const found = git('merge-base', ref, head);
+  const base = found.stdout.trim();
+  // A head already on the default branch is its own merge base, which would leave nothing to compare.
+  if (found.status !== 0 || !commitId.test(base) || base === head) return start;
+  return git('merge-base', '--is-ancestor', start, base).status === 0 ? base : start;
+}
+
 /** Give the reviewer immutable endpoints and matching test paths, without copying test output or a builder's verdict. */
-export function reviewRevision(parent: Task | null, head: string): { base?: string; tests?: string[] } {
+export function reviewRevision(parent: Task | null, head: string, env: NodeJS.ProcessEnv = process.env): { base?: string; tests?: string[] } {
   if (!commitId.test(head)) return {};
-  const base = parent?.baseSha;
-  if (!base || !commitId.test(base)) return {};
-  const receipt = parent?.affectedReceipt;
+  const start = parent?.baseSha;
+  if (!start || !commitId.test(start)) return {};
+  const receipt = parent.affectedReceipt;
   return {
-    base,
-    ...(receipt?.head === head && receipt.base === base && Array.isArray(receipt.tests) ? { tests: receipt.tests.filter(path => safePath.test(path)) } : {}),
+    base: comparisonBase(parent.repo, start, head, env),
+    ...(receipt?.head === head && receipt.base === start && Array.isArray(receipt.tests) ? { tests: receipt.tests.filter(path => safePath.test(path)) } : {}),
   };
 }
 
-export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env): string[] {
+/** With `reuse`, a recorded pass of the same tests at this same clean commit stands, so they are not run twice. */
+export function runAffectedTests(cwd: string, baseSha?: string | null, env: NodeJS.ProcessEnv = process.env, reuse = false): string[] {
   const tests = affectedTests(cwd, baseSha);
   if (!tests.length) return [];
   const task = env.MATE_TASK && requireTask(env.MATE_TASK, env);
   if (!task || !task.mode || !task.worktree || realpathSync(task.worktree) !== realpathSync(cwd) || realpathSync(process.cwd()) !== realpathSync(cwd)) {
     throw new Error('Run mapped tests inside the build crew worktree.');
   }
-  // Invalidate older proof before running again. A failed or interrupted check cannot leave a previous pass available.
-  if (task.affectedReceipt) mutateTask(task.id, () => ({ affectedReceipt: undefined }), env);
   const head = baseSha && baseSha === task.baseSha ? cleanHead(cwd, env) : undefined;
+  const passed = task.affectedReceipt;
+  if (reuse && head && passed?.head === head && passed.base === baseSha && JSON.stringify(passed.tests) === JSON.stringify(tests)) return tests;
+  // Invalidate older proof before running again. A failed or interrupted check cannot leave a previous pass available.
+  if (passed) mutateTask(task.id, () => ({ affectedReceipt: undefined }), env);
   const pkg = JSON.parse(readFileSync(localFile(cwd, 'package.json'), 'utf8'));
   if (!/^node\s+--test(?:\s|$)/.test(pkg.scripts?.test ?? '')) throw new Error('Mapped tests require a node --test project.');
   const index = runOrThrow('git', ['ls-files', '--stage', '-z', '--', ...tests], { cwd });

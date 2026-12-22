@@ -104,7 +104,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -647,7 +647,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (state === 'done' && env.MATE_TASK) {
         const build = requireTask(id, env);
         if (build.mode && build.worktree) {
-          const tests = runAffectedTests(build.worktree, build.baseSha, env);
+          const tests = runAffectedTests(build.worktree, build.baseSha, env, true);
           if (tests.length) out('Passed affected tests: ' + tests.join(', '));
         }
       }
