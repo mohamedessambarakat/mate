@@ -45,6 +45,22 @@ export const reportCommand = (): string => `node "${cliPath.replaceAll('\\', '/'
 export const VALIDATE_MESSAGE =
   'Your work is accepted for validation. Run /no-mistakes now as your Definition of done describes: pass only the "Intent" section as --intent, drive every gate to an outcome, never pass --yes, and report `done: PR <url> checks green` when CI is green.';
 
+const RETURN_OPENING = "mate's review of commit ";
+
+/** The one message that sends a commit's failed reviews back to a no-mistakes crew member, whatever its pipeline is doing. */
+export function returnMessage(head: string, findings: readonly { id: string; text: string }[]): string {
+  return `${RETURN_OPENING}${head.slice(0, 12)} failed, so the run that is validating it is discarded. That is mate's decision; no finding is left for you to weigh.
+1. Change and commit nothing yet: a run may still own your branch. Run \`no-mistakes axi status\`. If your branch has a run that is not over (one watching a green PR counts), stop it with \`no-mistakes axi abort\`, then confirm with \`no-mistakes axi status\` that it stopped.
+2. Follow \`branch_sync.next_action\` from that status, so the fixes the pipeline already committed stay on your branch.
+3. Fix every finding below on top, run the focused tests and commit.
+4. Report \`done "<summary>"\` again. mate then starts the pipeline and the reviews on the new commit.
+
+${findings.map((f) => `- ${f.id}: ${f.text}`).join('\n')}`;
+}
+
+/** Messages mate writes itself: they carry no new correction (a failed review's findings are read from the review). */
+export const isRoutineMessage = (text: string): boolean => text.trim() === VALIDATE_MESSAGE || text.includes(RETURN_OPENING);
+
 export interface BriefInput {
   title?: string;
   intent: string;
@@ -225,7 +241,7 @@ Delivery contract: mode=no-mistakes
 Build branch: ${branch}
 The task is complete only when committed on your branch.
 When you believe it is complete, report \`${R} done "<summary>"\` and stop.
-mate will then instruct you to run /no-mistakes to validate and ship a PR.
+mate then tells you to run /no-mistakes to validate and ship a PR, and reviews that same commit meanwhile. If a review fails, mate's message says how to stop the run and what to fix.
 That first done is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 
 ${nmDrivingBlock()}
@@ -305,6 +321,15 @@ const NO_CD_RULE = `8. Never start a shell command with \`cd\`, and never run a 
    Use absolute paths, \`git -C <abs>\`, or a \`( cd <abs> && ... )\` subshell.
    Pass this rule to every sub-agent you launch.`;
 
+const SETUP_OPENING = '# Setup\nYou are in a disposable git worktree of ';
+
+/** The two sections mate wrote, back out of a rendered brief: what a reviewer checks the work against. */
+export function taskSections(brief: string): string {
+  const from = brief.indexOf('# Task\n');
+  const to = brief.lastIndexOf(SETUP_OPENING);
+  return (from >= 0 && to > from ? brief.slice(from + '# Task\n'.length, to) : brief).trim();
+}
+
 /** The full brief of a build: data/<id>/brief.md. */
 export function renderBrief(o: ScaffoldInput): string {
   const setup2 = o.mode === 'no-mistakes' ? '\n2. Run `no-mistakes doctor`; if it reports the repo is not initialized here, run `no-mistakes init`.' : '';
@@ -314,8 +339,7 @@ ${INTENT_HEADING}
 ${o.intent.trim()}
 ${SPEC_HEADING}
 ${o.spec.trim()}
-# Setup
-You are in a disposable git worktree of ${o.project}, made fresh from origin's default branch, with your branch \`${o.branch}\` already checked out.
+${SETUP_OPENING}${o.project}, made fresh from origin's default branch, with your branch \`${o.branch}\` already checked out.
 **Verify isolation before anything else.** Run \`git rev-parse --show-toplevel\`; it must be the folder you were launched in, never mate's clone at \`${p(o.clone)}\`.
 If the top-level path is that clone or not the worktree you were launched in, STOP - do not commit here - report \`${reportCommand()} blocked "launched in mate's clone, not an isolated worktree"\` and stop.
 1. Confirm \`git branch --show-current\` prints \`${o.branch}\`.${setup2}

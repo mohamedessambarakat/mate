@@ -7,3 +7,4 @@ These test files give focused feedback before opening a PR. The regular test sui
 | Focused checks and reviewer handoff | src/features.ts, src/cli.ts, src/delivery.ts, src/squad.ts, src/remote.ts, skills/agent/build-landing.md, docs/FEATURE-MAP.md | test/features.test.ts | |
 | Accepted revision evidence | src/evidence.ts, src/reviews.ts, src/landing.ts, src/merge.ts, src/pr.ts | test/evidence.test.ts | |
 | Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
+| Overlapping checks | src/overlap.ts, src/carry.ts | test/overlap-handoff.test.ts, test/overlap-return.test.ts, test/overlap-deliver.test.ts, test/carry.test.ts | |

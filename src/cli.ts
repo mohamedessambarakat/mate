@@ -12,7 +12,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import { join } from 'node:path';
 import { applyHook, attach, matePrompt, inbox, leadAgent, leadSessionProblem, runMate, runTab, spawnMember, statusText, waitForMembers } from './squad.ts';
 import { controlTask } from './control.ts';
-import { VALIDATE_MESSAGE } from './delivery.ts';
+import { advance, validate } from './overlap.ts';
 import { landTask, mergeTask, prCheck } from './merge.ts';
 import { reportStatus } from './report.ts';
 import { ringWhenReady, sendMessage } from './steer.ts';
@@ -22,7 +22,7 @@ import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
 import { remoteCommand } from './remote-side.ts';
-import { crewMember, requireTask, resolveId } from './tasks.ts';
+import { crewMember, getTask, requireTask, resolveId } from './tasks.ts';
 import { logHookError, readJson, sleepSync, writeJsonAtomic } from './fsx.ts';
 import { codeRoot, configPath, home, stateDir } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
@@ -67,7 +67,9 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--request <token>] [--dry-run]
             [--on <hc machine>]
-                                                    start a crew member; the brief comes from stdin unless --brief-file is given. A build's
+            [--approved-round]
+                                                    start a crew member; the brief comes from stdin unless --brief-file is given (a review with none gets one
+                                                    written from the build's own). A build's
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
@@ -75,6 +77,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
                                                     --role gives the crew member a role's instructions and notes, and its category when none is named
                                                     (mate dispatch lists the roles; a reviewer is one by default);
+                                                    --approved-round: the user said yes to another review after two failed rounds;
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
@@ -90,7 +93,7 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
   mate send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
                                                     steer a crew member: the message goes to its durable inbox and its tab is rung
-                                                    (--validate: tell a no-mistakes build to run its pipeline; --resolve-key closes that open decision)
+                                                    (--validate: start a build's pipeline and reviews by hand, when code left its handoff to you; --resolve-key closes that open decision)
   mate control <id> interrupt|exit|relaunch [--note <text> | --note-file <file>]
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
   mate report <state> [--key <key>] [--task <id>] <text>
@@ -104,7 +107,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings but docs need independent review on the accepted commit
+                                                    all landings but docs need independent review of the accepted commit, or of one with the identical change
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -236,7 +239,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       ((values.env as string[] | undefined) ?? []).filter((kv) => kv.startsWith('MATE_') && kv.includes('=')).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]),
     );
     const tabEnv = { ...env, ...extra, ...(values.home ? { MATE_HOME: values.home as string } : {}) };
-    return await runTab(positionals[0] ?? '', tabEnv, values.run === undefined ? undefined : Number(values.run));
+    const code = await runTab(positionals[0] ?? '', tabEnv, values.run === undefined ? undefined : Number(values.run));
+    // An agent that runs once can take its next instruction only now that its tab is done.
+    const t = getTask(positionals[0] ?? '', tabEnv);
+    if (t) advance(t.reviewOf ?? t.id, tabEnv);
+    return code;
   }
   if (cmd === '_live') {
     // The briefing's detached process: it runs the projects' live commands and fills in the inbox notice.
@@ -286,6 +293,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     // mate send's detached worker: rings a crew member that was still starting once its agent is up.
     const { values, positionals } = parse(rest, { token: { type: 'string' } });
     await ringWhenReady(positionals[0] ?? '', env, values.token ? { token: values.token as string } : {});
+    return 0;
+  }
+  if (cmd === '_advance') {
+    // Started by a crew member's tab when a turn ends: the next step of the build's checks (overlap.ts).
+    advance(rest[0] ?? '', env);
     return 0;
   }
   if (cmd === '_netcheck') {
@@ -525,6 +537,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         model: { type: 'string' },
         effort: { type: 'string' },
         'approved-max': { type: 'boolean' },
+        'approved-round': { type: 'boolean' },
         on: { type: 'string' },
       });
       const risks = values.risk as string[] | undefined;
@@ -533,12 +546,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const issue = values.issue === undefined ? undefined : Number(values.issue);
       if (issue !== undefined && !/^\d+$/.test(values.issue as string)) throw new Error('--issue takes an issue number');
       // An issue is a brief by itself: with no brief file and nothing piped in, it is used alone.
-      const brief = file && file !== '-' ? readFileSync(file, 'utf8') : issue !== undefined && process.stdin.isTTY ? '' : readStdin('brief');
+      const review = values.review as string | undefined;
+      // A review with no brief gets one from the build's own.
+      const brief = file && file !== '-' ? readFileSync(file, 'utf8') : (issue !== undefined || review !== undefined) && process.stdin.isTTY ? '' : readStdin('brief');
       const { text } = spawnMember(
         {
           brief,
           project: values.project as string | undefined,
-          review: values.review === undefined ? undefined : resolveId(values.review as string, env),
+          review: review === undefined ? undefined : resolveId(review, env),
           scratch: Boolean(values.scratch),
           type: values.type as string | undefined,
           title: values.title as string | undefined,
@@ -554,6 +569,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
           approvedMax: Boolean(values['approved-max']),
+          approvedRound: Boolean(values['approved-round']),
           ...(values.on !== undefined ? { on: values.on as string } : {}),
         },
         { dryRun: Boolean(values['dry-run']) },
@@ -605,8 +621,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (!id) throw new Error('send needs a task id');
       const file = values.file as string | undefined;
       if (values.validate && (file || words.length)) throw new Error('--validate is the whole message: give no other text');
-      const message = values.validate ? VALIDATE_MESSAGE : file && file !== '-' ? readFileSync(file, 'utf8') : words.length ? words.join(' ') : readStdin('message');
-      for (const line of sendMessage(resolveId(id, env), message, { validation: Boolean(values.validate), resolveKeys: values['resolve-key'] as string[] | undefined }, env)) out(line);
+      const keys = values['resolve-key'] as string[] | undefined;
+      if (values.validate) {
+        for (const line of validate(resolveId(id, env), keys, env)) out(line);
+        return 0;
+      }
+      const message = file && file !== '-' ? readFileSync(file, 'utf8') : words.length ? words.join(' ') : readStdin('message');
+      for (const line of sendMessage(resolveId(id, env), message, { resolveKeys: keys }, env)) out(line);
       return 0;
     }
 

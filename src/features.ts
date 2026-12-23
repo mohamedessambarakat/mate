@@ -77,17 +77,23 @@ function cleanHead(cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   if (commitId.test(head)) return head;
 }
 
+/** The ref a build lands on: the clone's own default branch for a local-only build, else origin's when the clone has it. */
+export function landingRef(repo: string, mode: Task['mode'], env: NodeJS.ProcessEnv = process.env): string | null {
+  const def = defaultBranch(repo);
+  if (!def) return null;
+  const remote = `refs/remotes/origin/${def}`;
+  return mode !== 'local-only' && run('git', ['--no-replace-objects', '-C', repo, 'show-ref', '--verify', '--quiet', remote], { env }).status === 0 ? remote : `refs/heads/${def}`;
+}
+
 /**
  * Where the build's own changes start: its merge base with the default branch once a rebase or merge moved it past the starting
  * commit, so other people's landed work is not reviewed as the build's. A local-only build lands on the clone's own default branch, any other on
  * origin's. The starting commit when that cannot be told.
  */
 function comparisonBase({ repo, mode }: Task, start: string, head: string, env: NodeJS.ProcessEnv): string {
-  const def = repo && defaultBranch(repo);
-  if (!def) return start;
+  const ref = repo && landingRef(repo, mode, env);
+  if (!ref) return start;
   const git = (...args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args], { env });
-  const remote = `refs/remotes/origin/${def}`;
-  const ref = mode !== 'local-only' && git('show-ref', '--verify', '--quiet', remote).status === 0 ? remote : `refs/heads/${def}`;
   const found = git('merge-base', ref, head);
   const base = found.stdout.trim();
   // A head already on the default branch is its own merge base, which would leave nothing to compare.

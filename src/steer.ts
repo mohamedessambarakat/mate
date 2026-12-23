@@ -227,7 +227,7 @@ function releaseMarker(marker: string, token: string): void {
 
 /** Starts `mate <args>` detached and returns its pid. */
 export type WorkerSpawner = (args: string[], env: NodeJS.ProcessEnv) => number | undefined;
-const spawnDetached: WorkerSpawner = (args, env) => {
+export const spawnDetached: WorkerSpawner = (args, env) => {
   const child = spawn(process.execPath, [cliPath, ...args], { detached: true, stdio: 'ignore', windowsHide: true, env });
   child.on('error', () => {});
   child.unref();

@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { reportStatus } from '../src/report.ts';
+import { getTask, listTasks } from '../src/tasks.ts';
+import { scan } from '../src/watch.ts';
+import { cleanup, cli, git, idFrom, makeHome, makeRepo, startBacklog, waitFor } from './helpers.ts';
+import { handoffBuild } from './overlap-fixture.ts';
+import { BRIEF, prProject } from './safety-fixture.ts';
+
+const until = async (what: string, ok: () => boolean, ms = 60_000): Promise<void> => {
+  for (const end = Date.now() + ms; !ok(); ) {
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+};
+
+describe('the handoff of a no-mistakes build', () => {
+  it('starts the pipeline and the code review on that commit at once, without a lead turn, and once', async () => {
+    const b = await handoffBuild();
+    try {
+      const head = b.handoff();
+      assert.deepEqual(b.look().filter((w) => w.includes(`signal: ${b.id}`)), [], 'nothing is left for the lead');
+      const [validate, ...more] = b.inbox();
+      assert.match(validate ?? '', /Run \/no-mistakes now/);
+      assert.deepEqual(more, []);
+      const review = b.review()!;
+      assert.equal(review.reviewHead, head);
+      assert.equal(b.build().prHead, undefined, 'long before there is a PR');
+      assert.notEqual(review.cwd, b.worktree, 'in its own checkout');
+      assert.equal(git(review.cwd, 'rev-parse', 'HEAD').trim(), head);
+      assert.equal(b.review('enduser'), undefined, 'no user-facing file changed');
+      // The same done again, and further looks, start nothing.
+      reportStatus(b.id, 'done', 'work is ready', {}, b.env);
+      b.look();
+      b.look();
+      assert.deepEqual(b.inbox(), []);
+      assert.equal(b.reviews().length, 1);
+    } finally {
+      b.end();
+    }
+  });
+
+  it('works while no lead and no watcher runs: the tab of the crew member does it', async () => {
+    const b = await handoffBuild();
+    try {
+      const head = b.handoff();
+      await until('the review starts', () => b.review()?.reviewHead === head);
+      assert.match(b.inbox().join(), /Run \/no-mistakes now/);
+    } finally {
+      b.end();
+    }
+  });
+
+  it('starts the enduser review too when an interface file changed, or once the code review calls the work user-facing', async () => {
+    const ui = await handoffBuild();
+    const found = await handoffBuild();
+    try {
+      const head = ui.handoff({ 'src/App.tsx': 'export {};\n' });
+      ui.look();
+      assert.deepEqual(ui.reviews().map((r) => [r.role, r.reviewHead]).sort(), [['enduser', head], ['reviewer', head]]);
+      found.handoff();
+      found.look();
+      found.verdict(found.review(), 'PASS - UI - changes what the command prints');
+      found.look();
+      assert.equal(found.review('enduser')?.reviewHead, found.review()!.reviewHead);
+    } finally {
+      ui.end();
+      found.end();
+    }
+  });
+
+  it('refuses a handoff with uncommitted work, which neither check would see', async () => {
+    const b = await handoffBuild();
+    try {
+      b.commit({ 'src/a.ts': 'a\n' });
+      git(b.worktree, 'rm', '-q', '--cached', 'src/a.ts');
+      assert.throws(() => reportStatus(b.id, 'done', 'work is ready', {}, b.env), /uncommitted changes/);
+      assert.equal(b.reviews().length, 0);
+    } finally {
+      b.end();
+    }
+  });
+
+  it('leaves a held build to the lead, and goes on once the hold is lifted', async () => {
+    const b = await handoffBuild({}, [], startBacklog);
+    try {
+      assert.equal(cli(b.env, ['hold', b.id, '--reason', 'which color?']).code, 0);
+      b.handoff();
+      assert.ok(b.look().some((w) => w.startsWith(`signal: ${b.id} done`)), 'the lead is told');
+      assert.deepEqual([b.inbox(), b.reviews()], [[], []]);
+      assert.equal(cli(b.env, ['answer', b.id, '--release', 'blue']).code, 0);
+      b.look();
+      assert.match(b.inbox().join(), /Run \/no-mistakes now/);
+      assert.equal(b.reviews().length, 1);
+    } finally {
+      b.end();
+    }
+  });
+
+  it('queues the review while there is no room for another crew member', async () => {
+    const b = await handoffBuild();
+    try {
+      b.noRoom();
+      b.handoff();
+      b.look();
+      assert.equal(b.review()?.status, 'queued');
+      b.look();
+      assert.equal(b.reviews().length, 1, 'and only once');
+    } finally {
+      b.end();
+    }
+  });
+
+  it('wakes the lead when the crew member never picks the instruction up, and when a review cannot start', async () => {
+    const b = await handoffBuild();
+    try {
+      writeFileSync(b.env.MATE_TREEHOUSE as string, process.platform === 'win32' ? '@exit /b 1\r\n' : '#!/bin/sh\nexit 1\n');
+      b.handoff();
+      const problem = new RegExp(`^check: ${b.id}: the reviewer review of .* could not start: .*mate spawn --review ${b.id}`);
+      assert.equal(b.look().filter((w) => problem.test(w)).length, 1);
+      assert.deepEqual(b.look(), [], 'said once');
+      assert.ok(b.look(Date.now() + 130_000).some((w) => w.startsWith(`signal: ${b.id} done`)), 'the message is still unread');
+    } finally {
+      b.end();
+    }
+  });
+
+  it('gives an agent that runs once its instruction as its next run, and does not loop on what that run reports', async () => {
+    const p = prProject({}, 'no-mistakes');
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      await until('its second run ends', () => getTask(id, p.env)!.runs === 2 && getTask(id, p.env)!.status === 'done');
+      await new Promise((r) => setTimeout(r, 3000));
+      assert.match(getTask(id, p.env)!.followUps.join(), /Run \/no-mistakes now/);
+      assert.equal(getTask(id, p.env)!.runs, 2);
+      assert.equal(listTasks(p.env).filter((r) => r.reviewOf === id).length, 1);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('leaves local-only builds as they were: the lead starts their review', async () => {
+    const { dir, env } = makeHome();
+    try {
+      cli(env, ['add', makeRepo(join(dir, 'repo')), '--name', 'repo', '--mode', 'local-only']);
+      const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const t = await waitFor(id, env, ['done']);
+      assert.ok(t.localDoneHead);
+      assert.ok(scan(env).some((w) => w.reason.startsWith(`signal: ${id} done`)));
+      assert.equal(listTasks(env).length, 1);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
