@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { effortsFor, expandHome, validateCategories, validateLaneCapacity, validateLead, validateProjectCapacity, validateTopic, type Categories, type LaneConfig, type LeadSettings } from './settings.ts';
+import { PRE_APPROVAL_KINDS, type PreApproval } from './risky.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
 /** How to start one agent CLI. Each is an argv array; `{prompt}` is replaced by the prompt text. */
@@ -49,6 +50,11 @@ export interface Config {
    * 33K back), so a long task does not re-read an ever larger context on every call. 0 leaves the user's own setting.
    */
   memberContextTokens: number;
+  /**
+   * claude.ai connectors hidden from mate's Claude Code sessions on this machine, the lead's and the crew's: the names `claude mcp list`
+   * shows, with or without "claude.ai ". Left out: every session has them all.
+   */
+  hideConnectors?: string[];
   /** How many crew members run at once (capacity.ts). Left out: only the memory check above. */
   laneCapacity?: LaneConfig;
   /** At most this many crew members of a project at once. */
@@ -60,10 +66,10 @@ const RETIRED_KEYS: readonly string[] = ['checkTimeoutMin', 'armMb', 'maxArms'];
 /** Keys renamed since: the old name is still read. */
 const RENAMED_KEYS: Record<string, string> = { amigo: 'lead' };
 
-const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
+const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'hideConnectors', 'laneCapacity', 'projectCapacity'];
 
 /** The smallest autoCompactWindow Claude Code takes. */
-const MIN_CONTEXT_TOKENS = 100_000;
+export const MIN_CONTEXT_TOKENS = 100_000;
 
 /** How a project's work is delivered. */
 export type DeliveryMode = 'no-mistakes' | 'direct-PR' | 'local-only';
@@ -103,6 +109,10 @@ export interface Project {
   watch?: string[];
   /** Path prefixes of this project that mate never merges on its own (like CI or dependency files): they wait for the user's yes. */
   riskyPaths?: string[];
+  /** Kinds of change the user lets mate merge without asking (risky.ts PRE_APPROVALS). Left out: every one asks. */
+  preApproved?: PreApproval[];
+  /** The user's statement whether merging to this project deploys to production; mate never works it out itself. Left out: not stated. */
+  mergeDeploys?: boolean;
   /** Start a release survey after this many merges since the last one (see health.ts). Left out: only when asked. */
   releaseCheck?: number;
   /** A release survey's slowdown counts from this many percent (default SLOWDOWN_LIMIT in insights.ts). */
@@ -180,6 +190,7 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
   if (typeof rotateAtTokens !== 'number' || !Number.isInteger(rotateAtTokens) || rotateAtTokens < 0) throw new Error(`${where}: "rotateAtTokens" must be a whole number of tokens, 0 or more (0 never rotates)`);
   const memberContextTokens = o.memberContextTokens ?? STARTER_CONFIG.memberContextTokens;
   if (typeof memberContextTokens !== 'number' || !Number.isInteger(memberContextTokens) || (memberContextTokens !== 0 && memberContextTokens < MIN_CONTEXT_TOKENS)) throw new Error(`${where}: "memberContextTokens" must be a whole number of tokens, ${MIN_CONTEXT_TOKENS} or more, or 0 (the user's own setting)`);
+  if (o.hideConnectors !== undefined && !isTextList(o.hideConnectors)) throw new Error(`${where}: "hideConnectors" must be a list of connector names, such as ["Slack"]`);
   if (o.defaultAgent !== undefined && !(o.defaultAgent in agents)) throw new Error(`${where}: defaultAgent "${o.defaultAgent}" is not in "agents"`);
   const lead = o.lead === undefined ? undefined : validateLead(o.lead, `${where}: lead`);
   const categories = o.categories === undefined ? undefined : validateCategories(o.categories, `${where}: categories`);
@@ -212,6 +223,7 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
     reserveMb,
     rotateAtTokens,
     memberContextTokens,
+    ...(o.hideConnectors?.length ? { hideConnectors: o.hideConnectors.map((name) => name.trim()) } : {}),
     ...(o.laneCapacity === undefined ? {} : { laneCapacity: validateLaneCapacity(o.laneCapacity, `${where}: laneCapacity`) }),
     ...(o.projectCapacity === undefined ? {} : { projectCapacity: validateProjectCapacity(o.projectCapacity, `${where}: projectCapacity`) }),
   };
@@ -298,6 +310,9 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     for (const key of ['liveCommands', 'watch', 'riskyPaths'] as const) {
       if (p[key] !== undefined && !isTextList(p[key])) throw bad(`"${key}" must be a list of non-empty strings`);
     }
+    if (p.preApproved !== undefined && !(Array.isArray(p.preApproved) && p.preApproved.every((k) => PRE_APPROVAL_KINDS.includes(k)))) throw bad(`"preApproved" must be a list of: ${PRE_APPROVAL_KINDS.join(', ')}`);
+    if (p.mergeDeploys !== undefined && typeof p.mergeDeploys !== 'boolean') throw bad('"mergeDeploys" must be true or false');
+    if (p.preApproved?.includes('production') && !p.mergeDeploys) throw bad('pre-approving "production" needs "mergeDeploys": true');
     for (const key of ['releaseCheck', 'slowdownLimit'] as const) {
       if (p[key] !== undefined && !(Number.isInteger(p[key]) && (p[key] as number) > 0)) throw bad(`"${key}" must be a whole number above 0`);
     }
@@ -319,6 +334,8 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       ...(p.liveCommands ? { liveCommands: p.liveCommands } : {}),
       ...(p.watch?.length ? { watch: p.watch } : {}),
       ...(p.riskyPaths?.length ? { riskyPaths: p.riskyPaths.map((x) => x.replaceAll('\\', '/').replace(/^\.?\//, '')) } : {}),
+      ...(p.preApproved?.length ? { preApproved: PRE_APPROVAL_KINDS.filter((k) => p.preApproved?.includes(k)) } : {}),
+      ...(p.mergeDeploys === undefined ? {} : { mergeDeploys: p.mergeDeploys }),
       ...(p.releaseCheck ? { releaseCheck: p.releaseCheck } : {}),
       ...(p.slowdownLimit ? { slowdownLimit: p.slowdownLimit } : {}),
       ...(p.testSetup?.off || p.testSetup?.note ? { testSetup: { ...(p.testSetup.off ? { off: true } : {}), ...(p.testSetup.note ? { note: p.testSetup.note } : {}) } } : {}),

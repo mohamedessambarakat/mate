@@ -1,14 +1,15 @@
 import { assertReviewed, describeReview, roleOf } from './reviews.ts';
 import { recordGreenChecks } from './timing.ts';
-import { riskyChanges, riskyRefusal } from './risky.ts';
-import { awayMergeRefusal } from './away.ts';
+import { riskyChanges, riskyKinds, riskyRefusal, type PreApproval } from './risky.ts';
+import { productionRefusal, standingApprovals } from './preapproval.ts';
+import { awayMergeRefusal, userAway } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { dueReleaseCheck } from './health.ts';
-import { branchSha, secretRefusal } from './git.ts';
+import { branchSha, credentialRefusal, secretRefusal } from './git.ts';
 import { run } from './proc.ts';
-import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote } from './landing.ts';
+import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote, touchedPaths } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, observedPrChecks, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { defaultBranch } from './projects.ts';
@@ -27,6 +28,8 @@ export interface MergeOptions {
   allowRed?: string;
   /** Waive exactly this one required check that has not reported (needs --approved). */
   allowMissing?: string;
+  /** Files whose quoted passwords or tokens the user looked at and called harmless (needs --approved). */
+  notSecret?: string[];
   /** Merge only if the PR's head is exactly this commit. */
   expectedHead?: string;
   method?: 'squash' | 'merge' | 'rebase';
@@ -46,11 +49,14 @@ function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
  * work only. A red or unreported check is waived only on the user's word.
  */
 function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessEnv): 'user' | 'yolo' {
-  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving: Boolean(opts.allowRed || opts.allowMissing || opts.waivePipeline) }, env);
+  const waiving = Boolean(opts.allowRed || opts.allowMissing || opts.waivePipeline || opts.notSecret?.length);
+  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving }, env);
   if (away) throw new Error(away);
-  if ((opts.allowRed || opts.allowMissing || opts.waivePipeline) && !opts.approved) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the user (--approved). Nothing was merged.');
+  if (waiving && !opts.approved) throw new Error('Waiving a check that is not green or has not reported, or a possible secret, needs a current, explicit instruction from the user (--approved). Nothing was merged.');
   if (opts.waivePipeline && t.mode !== 'no-mistakes') throw new Error('--waive-pipeline applies only to no-mistakes builds.');
   if (opts.approved) return 'user';
+  const production = p.yolo ? productionRefusal(p, t.id) : null;
+  if (production) throw new Error(production);
   if (p.yolo) return 'yolo';
   throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved --expected-head <sha>). Nothing was merged.`);
 }
@@ -61,9 +67,18 @@ const reviewedAt = (reviews: readonly Task[], head: string): { reviewed?: string
   return at && at !== head ? { reviewed: at } : {};
 };
 
+/** The pre-approvals a self-merge ran on: what it needed among the kinds the user allows. Its gates have passed, so all it needed is there. */
+function usedApprovals(t: Task, p: Project, touched: readonly string[], env: NodeJS.ProcessEnv): { preApproved?: PreApproval[] } {
+  const current = requireTask(t.id, env);
+  const needed: PreApproval[] = [...riskyKinds(touched), ...(current.risk === 'high' || current.verification?.risk === 'high' ? ['high-risk' as const] : []), ...(p.mergeDeploys ? ['production' as const] : [])];
+  const used = standingApprovals(p).filter((k) => needed.includes(k));
+  return used.length ? { preApproved: used } : {};
+}
+const authorityText = (m: MergeRecord): string => `${m.authority}${m.preApproved ? `, pre-approved: ${m.preApproved.join(', ')}` : ''}${m.whileAway ? ', while the user was away' : ''}`;
+
 function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
   mutateTask(id, () => ({ merge }), env);
-  appendStatus(id, formatStatusLine('note', `merged by mate (${merge.authority}): ${merge.url ?? merge.how} at ${merge.head.slice(0, 12)}`), env);
+  appendStatus(id, formatStatusLine('note', `merged by mate (${authorityText(merge)}): ${merge.url ?? merge.how} at ${merge.head.slice(0, 12)}`), env);
 }
 
 /**
@@ -80,16 +95,20 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const p = projectOf(t, env);
   const by = authority(t, p, opts, env);
   const out: string[] = [];
+  if (by === 'yolo' && p.mergeDeploys === undefined) out.push(`note: nobody said whether merging ${p.name} deploys to production, so mate did not ask about it. Ask the user once, then: mate add ${p.source} --name ${p.name} --merge-deploys (or --no-merge-deploys)`);
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
     if (by === 'user' && t.localDoneHead && (!opts.expectedHead || opts.expectedHead !== t.localDoneHead)) throw new Error('Local approval requires --expected-head matching the accepted local revision.');
     const def = defaultBranch(t.repo as string);
     const base = def ? branchSha(t.repo as string, def) : null;
+    const approvals = by === 'yolo' && base && t.localDoneHead ? usedApprovals(t, p, touchedPaths(t.repo as string, base, t.localDoneHead), env) : {};
     const reviews: Task[] = [];
-    const line = mergeLocal(t, env, by === 'yolo', reviews);
+    const line = mergeLocal(t, env, by === 'yolo', opts.notSecret, reviews);
     const head = t.localDoneHead as string;
     out.push(line, ...reviews.map((r) => `review: ${describeReview(r, head)}`));
-    record(id, { how: 'local fast-forward', head, ...reviewedAt(reviews, head), ...(base ? { base } : {}), at: new Date().toISOString(), authority: by }, env);
+    const merge: MergeRecord = { how: 'local fast-forward', head, ...reviewedAt(reviews, head), ...(base ? { base } : {}), at: new Date().toISOString(), authority: by, ...approvals };
+    record(id, merge, env);
+    out.push(`authority: ${authorityText(merge)}`);
     return [...out, ...afterMerge(id, env)];
   }
   const url = opts.url ?? t.pr;
@@ -155,6 +174,8 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   }
   const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
+  const quoted = credentialRefusal(url, id, added, opts.notSecret);
+  if (quoted) throw new Error(quoted);
   if (t.riskRouted) {
     const risky = riskyChanges([...new Set([...landed.touched, ...landed.history])], p.riskyPaths);
     if (risky.length) {
@@ -162,7 +183,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     }
   }
   if (by === 'yolo') {
-    const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths);
+    const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths, standingApprovals(p));
     if (risky) throw new Error(risky);
   }
   const again = viewPr(url, cwd, env);
@@ -179,14 +200,16 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const reviews = assertReviewed(t, checks.head, env, landed.touched, by === 'user', landed.history, view.baseRefOid);
   out.push(...reviews.map((r) => `review: ${describeReview(r, checks.head)}`));
   if (by === 'user' && !opts.expectedHead) throw new Error('Approval requires --expected-head matching the revision the user approved.');
+  const approvals = by === 'yolo' ? usedApprovals(t, p, landed.touched, env) : {};
   const merged = mergePinned(url, checks.head, method, cwd, env);
   const after = viewPr(url, cwd, env);
   if (after.state.toUpperCase() !== 'MERGED') {
     throw new Error(`${merged.ok ? 'gh reported success, but' : `gh pr merge failed (${merged.said}), and`} ${url} reads ${after.state.toLowerCase()}, not merged. Nothing is recorded as landed.`);
   }
-  record(id, { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, how: method, ...reviewedAt(reviews, checks.head), ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) }, env);
+  const merge: MergeRecord = { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, ...approvals, ...(userAway(env) ? { whileAway: true } : {}), how: method, ...reviewedAt(reviews, checks.head), ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) };
+  record(id, merge, env);
   mutateTask(id, () => ({ prHead: checks.head }), env);
-  out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : 'yolo'})`);
+  out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : authorityText(merge)})`);
   return [...out, ...afterMerge(id, env)];
 }
 
@@ -279,7 +302,7 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const project = loadProjects(env).find((p) => p.name === t.project);
   // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
   if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
-  const next = project?.yolo ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved --expected-head <sha>)`;
+  const next = project?.yolo && !productionRefusal(project, id) ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved --expected-head <sha>)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }
 

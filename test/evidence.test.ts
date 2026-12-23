@@ -20,6 +20,7 @@ it('accepts only evidence for the accepted revision and every requested outcome'
     assert.match(submit([row,row]).err,/duplicate/);
     const rows = [row,{...row,criterion:'refund'}];
     assert.match(submit(rows,'b'.repeat(40)).err,/revision/);
+    assert.match(submit([{...row,observed:'password: "' + ['correct','horse','battery'].join('-') + '"'},rows[1]]).err,/Remove secrets/);
     assert.equal(submit(rows).code,0);
     const task = requireTask(id,env);
     assertEvidence(task,head,env);

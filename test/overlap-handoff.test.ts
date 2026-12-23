@@ -99,6 +99,27 @@ describe('the handoff of a no-mistakes build', () => {
     }
   });
 
+  it('gives the reviews it starts the settings of any crew member, hidden connectors included', async () => {
+    const b = await handoffBuild();
+    try {
+      const file = join(b.env.MATE_HOME as string, 'config', 'config.json');
+      const config = JSON.parse(readFileSync(file, 'utf8'));
+      // The lead's template is a program named claude, so its sessions get a settings file.
+      config.agents.claude = { member: config.agents.fake.lead };
+      writeFileSync(file, JSON.stringify({ ...config, defaultAgent: 'claude', hideConnectors: ['Slack'] }));
+      const byHand = idFrom(cli(b.env, ['spawn', '--scratch'], 'Title: By hand\nMODE:hold').out);
+      await waitFor(byHand, b.env, ['running']);
+      b.handoff();
+      b.look();
+      const settings = (id: string) => JSON.parse(readFileSync(join(b.env.MATE_HOME as string, 'state', 'tasks', id, 'claude-settings.json'), 'utf8'));
+      const own = settings(b.review()!.id);
+      assert.deepEqual(own.deniedMcpServers, [{ serverName: 'claude.ai Slack' }]);
+      assert.deepEqual(own, settings(byHand));
+    } finally {
+      b.end();
+    }
+  });
+
   it('queues the review while there is no room for another crew member', async () => {
     const b = await handoffBuild();
     try {

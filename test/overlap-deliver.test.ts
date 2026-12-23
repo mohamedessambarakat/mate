@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mutateTask } from '../src/tasks.ts';
 import { cli } from './helpers.ts';
 import { handoffBuild } from './overlap-fixture.ts';
 import { stages, timeline } from './stage-order.ts';
@@ -77,19 +78,37 @@ describe('when the pipeline delivers', () => {
     }
   });
 
-  it('high-risk work whose code changed is reviewed in full again', async () => {
-    const b = await handoffBuild({}, ['--risk', 'high']);
-    try {
-      const reviewed = b.handoff();
-      b.look();
-      b.inbox();
-      b.verdict(b.review(), INTERNAL);
-      const head = b.pipelineCommit(reviewed, { 'src/a.ts': 'changed\n' });
-      b.deliver(head);
-      b.look();
-      assert.deepEqual([b.review()!.reviewHead, b.review()!.reviewSince], [head, undefined]);
-    } finally {
-      b.end();
+  it('high-impact work whose code changed is reviewed in full again; pre-approving its merge changes only who is asked', async () => {
+    const cases = [
+      { kind: 'high-risk', args: ['--risk', 'high'], file: 'src/a.ts' },
+      { kind: 'dependencies', args: [], file: 'package.json' },
+    ];
+    for (const { kind, args, file } of cases) {
+      const b = await handoffBuild({}, args);
+      try {
+        const chosen = cli(b.env, ['add', b.source, '--name', 'repo', '--pre-approve', kind, '--no-merge-deploys']);
+        assert.equal(chosen.code, 0, chosen.err);
+        const reviewed = b.handoff({ [file]: '{ "a": 1 }\n' });
+        b.look();
+        b.inbox();
+        b.verdict(b.review(), INTERNAL);
+        const head = b.pipelineCommit(reviewed, { [file]: '{ "a": 2 }\n' });
+        b.deliver(head);
+        b.look();
+        const again = b.review()!;
+        assert.deepEqual([again.reviewHead, again.reviewSince], [head, undefined], `${kind}: a full review`);
+        b.verdict(again, INTERNAL);
+        assert.equal(b.verify(head).code, 0);
+        // The same review, had it looked at only the difference, is not enough for the merge gate either.
+        mutateTask(again.id, () => ({ reviewSince: reviewed }), b.env);
+        assert.match(b.merge([file]).err, /high-impact work needs a full review/, kind);
+        mutateTask(again.id, () => ({ reviewSince: undefined }), b.env);
+        const merged = b.merge([file]);
+        assert.equal(merged.code, 0, merged.err);
+        assert.match(merged.out, new RegExp(`pre-approved: ${kind}`));
+      } finally {
+        b.end();
+      }
     }
   });
 });

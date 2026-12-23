@@ -2,6 +2,7 @@ import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { DELIVERY_MODES, DEFAULT_MODE, MACHINE_RE, findProject, loadProjects, nameFromSource, remoteDeliveryProblem, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
+import { PRE_APPROVAL_KINDS, type PreApproval } from './risky.ts';
 import { liveProblem } from './git.ts';
 import { clonePath, lockPath, taskDir } from './paths.ts';
 import { run } from './proc.ts';
@@ -25,6 +26,9 @@ export interface ProjectFields {
   liveCommands?: string[];
   watch?: string[];
   riskyPaths?: string[];
+  /** Kinds mate may merge without asking (see Project.preApproved): a list replaces the old one. */
+  preApprove?: string[];
+  mergeDeploys?: boolean;
   /** 0 clears either one. */
   releaseCheck?: number;
   slowdownLimit?: number;
@@ -45,6 +49,17 @@ function checkMode(mode: string | undefined): DeliveryMode | undefined {
   if (mode === undefined) return undefined;
   if (!DELIVERY_MODES.includes(mode as DeliveryMode)) throw new Error(`--mode must be one of ${DELIVERY_MODES.join(', ')}`);
   return mode as DeliveryMode;
+}
+
+/**
+ * The kinds pre-approved after this add. "production" needs the statement that a merge deploys: named without it refuses, and an old
+ * one is dropped when the user says merges no longer deploy.
+ */
+function checkPreApproved(given: string[] | undefined, old: PreApproval[] | undefined, mergeDeploys: boolean | undefined): PreApproval[] {
+  const unknown = given?.find((k) => !(PRE_APPROVAL_KINDS as string[]).includes(k));
+  if (unknown !== undefined) throw new Error(`--pre-approve "${unknown}" is not one of ${PRE_APPROVAL_KINDS.join(', ')}`);
+  if (given?.includes('production') && !mergeDeploys) throw new Error('--pre-approve production is for a project whose merges deploy to production: add --merge-deploys if that is so');
+  return ((given as PreApproval[] | undefined) ?? old ?? []).filter((k) => k !== 'production' || mergeDeploys);
 }
 
 function checkLive(live: string | undefined): string | undefined {
@@ -121,6 +136,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
   const mode = requestedMode ?? old?.mode ?? DEFAULT_MODE;
   const riskBased = opts.riskBased ?? old?.riskBased;
   if (riskBased && mode !== 'no-mistakes') throw new Error('Risk-based delivery requires --mode no-mistakes. Use --no-risk-based to select another mode.');
+  const mergeDeploys = opts.mergeDeploys ?? old?.mergeDeploys;
+  const preApproved = checkPreApproved(opts.preApprove, old?.preApproved, mergeDeploys);
   const machine = opts.machine === '' ? undefined : (opts.machine ?? old?.machine);
   const remoteProblem = machine ? remoteDeliveryProblem({ name, mode, source: src }, machine) : null;
   if (remoteProblem) throw new Error(`--machine ${machine}: ${remoteProblem}`);
@@ -151,6 +168,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.liveCommands ?? old?.liveCommands) ? { liveCommands: opts.liveCommands ?? old?.liveCommands } : {}),
     ...((opts.watch ?? old?.watch) ? { watch: opts.watch ?? old?.watch } : {}),
     ...((opts.riskyPaths ?? old?.riskyPaths)?.length ? { riskyPaths: opts.riskyPaths ?? old?.riskyPaths } : {}),
+    ...(preApproved.length ? { preApproved } : {}),
+    ...(mergeDeploys === undefined ? {} : { mergeDeploys }),
     ...((opts.releaseCheck ?? old?.releaseCheck) ? { releaseCheck: opts.releaseCheck ?? old?.releaseCheck } : {}),
     ...((opts.slowdownLimit ?? old?.slowdownLimit) ? { slowdownLimit: opts.slowdownLimit ?? old?.slowdownLimit } : {}),
     ...(old?.testSetup ? { testSetup: old.testSetup } : {}),

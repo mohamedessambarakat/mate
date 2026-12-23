@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { applyHook, memberPrompt, followUpPrompt, herdrPlacement, leadSessionEnv, startMember, tabEnvArgs } from '../src/squad.ts';
 import { INLINE_LIMIT, buildLaunch, pointerLine, quoteForCmd } from '../src/command.ts';
-import { loadConfig } from '../src/config.ts';
+import { loadConfig, validateConfig } from '../src/config.ts';
 import { memberSettings, guessTranscriptPath, mateSettings, claudeMemberNotes, claudeMemberTemplate, claudeMateTemplate, claudeJsonPath, dropTrust, isClaude, mergeTrust, ownSessionEnv, reportReason, sessionAddress, turnMessagedMate } from '../src/claude.ts';
 import { parseVmStat, ramAllows } from '../src/ram.ts';
 import { stateDir } from '../src/paths.ts';
@@ -748,6 +748,16 @@ describe('Claude Code crew members', () => {
     const lead = mateSettings() as { statusLine: { command: string } };
     assert.deepEqual({ ...lead, statusLine: undefined }, { crossSessionInbound: 'accept', statusLine: undefined, hooks: mateHooks() }, 'mate accepts messages and runs the supervision hooks');
     assert.match(lead.statusLine.command, / _statusline$/, "its status line keeps the usage reading, then shows the user's own");
+  });
+
+  it('hides only the connectors config.json lists, from the lead and the crew, and none by default', () => {
+    const list = validateConfig({ hideConnectors: ['Slack', ' claude.ai Google Drive '] }).hideConnectors;
+    const hidden = [{ serverName: 'claude.ai Slack' }, { serverName: 'claude.ai Google Drive' }];
+    assert.deepEqual([mateSettings(null, list).deniedMcpServers, memberSettings(0, list).deniedMcpServers], [hidden, hidden]);
+    for (const none of [validateConfig({}).hideConnectors, validateConfig({ hideConnectors: [] }).hideConnectors]) {
+      assert.ok(!('deniedMcpServers' in mateSettings(null, none)) && !('deniedMcpServers' in memberSettings(0, none)));
+    }
+    for (const bad of ['Slack', [''], [1]]) assert.throws(() => validateConfig({ hideConnectors: bad }), /"hideConnectors" must be a list of connector names/);
   });
 
   it('keeps the short first prompt and --append-system-prompt-file for direct Claude binaries and Windows .cmd shims, without affecting other agents', () => {

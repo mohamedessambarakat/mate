@@ -36,7 +36,7 @@ import { cliPath, codeRoot, draftsDir, home, lockPath, scratchDir, stateDir, tas
 import { beginNotice, finishNotice, noticesPending, takeNotices, type Notice } from './notices.ts';
 import { killTree } from './proc.ts';
 import { settingsTrustProblem } from './trust.ts';
-import { clearOrphanRotation, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
+import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
 import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
@@ -767,7 +767,7 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
   }
   let trustAdded = false;
   if (claude) {
-    writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens));
+    writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens, loadConfig(env).hideConnectors));
     trustAdded = trustMemberFolder(t, env);
   }
   if (codex) trustCodexFolder(t, env);
@@ -1417,7 +1417,7 @@ function leadLaunch(agent: string, config: Config, prompt: string, env: NodeJS.P
   const file = join(stateDir(env), 'mate-prompt.md');
   if (kind === 'codex') {
     const hooks = leadHooks('codex') as ProfileInput['hooks'];
-    const profile = { ...own, hooks, trust: [home(env)], instructions: prompt };
+    const profile = { ...own, compactAt: compactAt(config.rotateAtTokens), hooks, trust: [home(env)], instructions: prompt };
     const argv = codexTemplate(template.map((a) => a.replace(/\{prompt\}/g, MATE_FIRST_PROMPT)), { profile: profileName('lead'), cwd: home(env) });
     return { kind, launch: buildLaunch(argv, { prompt: MATE_FIRST_PROMPT, promptFile: file }, env), prepare: () => writeProfile('lead', profile, env) };
   }
@@ -1428,7 +1428,7 @@ function leadLaunch(agent: string, config: Config, prompt: string, env: NodeJS.P
     launch: buildLaunch([cmd, ...claudeProfileArgs(own), ...args], { prompt, promptFile: file }, env),
     prepare: () => {
       writeFileSync(file, prompt);
-      writeJsonAtomic(settings, mateSettings());
+      writeJsonAtomic(settings, mateSettings(claudeWindow(config.rotateAtTokens), config.hideConnectors));
     },
   };
 }
