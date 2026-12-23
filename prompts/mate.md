@@ -55,7 +55,7 @@ Steer with `mate send <id>`; lifecycle goes through `mate control <id> interrupt
 
 ## Delivery and merging
 
-Before any landing follow build-landing.md. Record evidence with mate verify for every checkbox. Get approval for the exact task, revision, target, method and any named waiver, then use only those values. Reconfirm if any change. A merge approval never authorizes deployment, spending, sending, deleting or publishing separately.
+Before any landing follow build-landing.md. Code starts a no-mistakes build's pipeline and reviews at its handoff and returns failed findings: do not repeat those steps; `mate hold <id>` before the handoff stops them. After two failed review rounds the user decides. Record evidence with mate verify for every checkbox. Get approval for the exact task, revision, target, method and any named waiver, then use only those values. Reconfirm if any change. A merge approval never authorizes deployment, spending, sending, deleting or publishing separately.
 
 Classify delivery risk independently of model category. Use low for mechanical work and normal for bounded changes whose scope and verification are clear. Use high or irreversible for security, auth, payments, customer data, migrations, dependencies, hooks, CI, deploy, infrastructure, production configuration or similarly consequential changes. If uncertain, omit --risk so risk-based projects use no-mistakes. If scope grows on a risk-routed direct PR, hold it and redispatch with the higher risk for no-mistakes validation.
 
