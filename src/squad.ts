@@ -40,7 +40,7 @@ import { describeSaid, readSaid, saidLines, unreadSaid, UNSAID, USER_CORRECTION,
 import { settingsTrustProblem } from './trust.ts';
 import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
-import { eventsThisTurn, ingestStatus } from './report.ts';
+import { eventsThisTurn, ingestStatus, statusFor } from './report.ts';
 import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
 import { controlRefusal, processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
@@ -657,14 +657,20 @@ export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): v
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
 
 export function startupState(t: Task, env: NodeJS.ProcessEnv, now = Date.now()): 'starting' | 'stuck at startup' | null {
-  if (t.status !== 'running' || t.remote || !t.sessionStarted || t.turnStartedAt || !t.startedAt || !runnerAlive(t.id, env)) return null;
+  if (t.status !== 'running' || t.remote || !t.sessionStarted || !t.startedAt || !runnerAlive(t.id, env)) return null;
   const started = Date.parse(t.startedAt);
-  if (!Number.isFinite(started)) return null;
+  if (!Number.isFinite(started) || Date.parse(t.turnStartedAt ?? '') >= started) return null;
   try {
     if (agentKind(loadConfig(env).agents[t.agent]) === 'other') return null;
   } catch {
     return null;
   }
+  const reported = readStatus(t.id, env).some((event) =>
+    statusFor(event.state) !== null && (t.statusLineAtLaunch !== undefined
+      ? event.line > t.statusLineAtLaunch
+      : event.at !== null && event.at >= Math.floor(started / 1000)),
+  );
+  if (reported) return null;
   return now - started >= FIRST_TURN_GRACE_MS ? 'stuck at startup' : 'starting';
 }
 
@@ -801,6 +807,7 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
       seen: true,
       exitCode: null,
       startedAt: new Date().toISOString(),
+      statusLineAtLaunch: readStatus(t.id, env).at(-1)?.line ?? 0,
       // Claude Code takes the id mate picks; Codex picks its own, which its first hook records (applyHook).
       sessionId: claude ? (fresh || !cur.sessionId ? randomUUID() : cur.sessionId) : codex && resume ? cur.sessionId : null,
       ...(fresh ? { sessionStarted: false, transcriptPath: null } : {}),

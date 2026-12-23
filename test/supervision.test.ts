@@ -264,7 +264,7 @@ describe('session lock', () => {
 
 describe('watcher classification', () => {
   for (const agent of ['claude', 'codex']) {
-    it(`flags ${agent} once at startup and clears the flag when the first turn begins`, async () => {
+    const startupHome = () => {
       const { dir, env: base } = makeHome();
       const env = fast(base);
       const win = process.platform === 'win32';
@@ -276,15 +276,13 @@ describe('watcher classification', () => {
         agents: { [agent]: { member: [shim, '{prompt}'] } }, memberMb: 0, reserveMb: 0,
       }));
       const ids: string[] = [];
-      const launch = async (title: string) => {
-        const id = idFrom(cli(env, ['spawn', '--scratch', '--agent', agent], `Title: ${title}`).out);
-        ids.push(id);
-        for (const end = Date.now() + 10_000; !getTask(id, env)?.sessionStarted && Date.now() < end;) {
+      const launched = async (id: string, runs: number) => {
+        for (const end = Date.now() + 10_000; Date.now() < end;) {
+          const task = getTask(id, env);
+          if (task?.runs === runs && task.sessionStarted && task.pid) return task;
           await new Promise((r) => setTimeout(r, 50));
         }
-        const task = getTask(id, env)!;
-        assert.equal(task.sessionStarted, true, task.summary);
-        return task;
+        assert.fail(`Run ${runs} did not launch: ${getTask(id, env)?.summary ?? id}`);
       };
       const startTurn = (id: string) => {
         const hook = cli({ ...env, MATE_TASK: id }, ['_hook', 'prompt'], '{}');
@@ -296,6 +294,20 @@ describe('watcher classification', () => {
         assert.equal(result.code, 0, result.err);
         return result.out;
       };
+      const launch = (title: string) => {
+        const id = idFrom(cli(env, ['spawn', '--scratch', '--agent', agent], `Title: ${title}`).out);
+        ids.push(id);
+        return launched(id, 1);
+      };
+      const close = () => {
+        for (const id of ids) cli(env, ['close', id, '--force']);
+        cleanup(dir);
+      };
+      return { env, launch, launched, startTurn, status, close };
+    };
+
+    it(`flags ${agent} once at startup and clears the flag when the first turn begins`, async () => {
+      const { env, launch, startTurn, status, close } = startupHome();
       try {
         const normal = await launch('Normal start');
         startTurn(normal.id);
@@ -321,8 +333,55 @@ describe('watcher classification', () => {
         assert.deepEqual(scan(env), []);
         assert.equal(readQueue(env).rows.length, 1);
       } finally {
-        for (const id of ids) cli(env, ['close', id, '--force']);
-        cleanup(dir);
+        close();
+      }
+    });
+
+    it(`uses ${agent} reports as proof of startup and keeps ordinary stall detection`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const task = await launch('Hookless start');
+        mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        const report = (state: string) => {
+          const result = cli({ ...env, MATE_TASK: task.id }, ['report', state, 'Running tests']);
+          assert.equal(result.code, 0, result.err);
+        };
+        report('working');
+        assert.ok(!getTask(task.id, env)?.turnStartedAt);
+        assert.match(status(task.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+        report('paused');
+        assert.match(scan(env, Date.now() + 14_500_000)[0]?.reason ?? '', /paused .*waiting on Running tests/);
+        report('working');
+        assert.match(scan(env, Date.now() + 3_601_000)[0]?.reason ?? '', /stopped responding: no progress/);
+      } finally {
+        close();
+      }
+    });
+
+    it(`checks a relaunched ${agent} from its new startup and still checks later stalls`, async () => {
+      const { env, launch, launched, startTurn, status, close } = startupHome();
+      try {
+        const task = await launch('Relaunch');
+        startTurn(task.id);
+        mutateTask(task.id, () => ({ turnStartedAt: new Date(Date.now() - 600_000).toISOString() }), env);
+        const report = cli({ ...env, MATE_TASK: task.id }, ['report', 'working', 'Old run made progress']);
+        assert.equal(report.code, 0, report.err);
+        const exit = cli(env, ['control', task.id, 'exit']);
+        assert.equal(exit.code, 0, exit.err);
+        const command = cli(env, ['control', task.id, 'relaunch', '--note', 'Carry on']);
+        assert.equal(command.code, 0, command.err);
+        await launched(task.id, 2);
+        assert.deepEqual(scan(env), []);
+        mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        assert.match(scan(env)[0]?.reason ?? '', /never got past startup/);
+        assert.match(status(task.id), /  stuck at startup  /);
+        assert.match(scan(env, Date.now() + 3_601_000)[0]?.reason ?? '', /stopped responding: no progress/);
+        startTurn(task.id);
+        assert.match(status(task.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+      } finally {
+        close();
       }
     });
   }
