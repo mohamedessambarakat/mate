@@ -1,7 +1,7 @@
 import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead, workState } from './landing.ts';
 import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
-import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
+import { LOOK_VERDICT, reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -146,9 +146,9 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - <findings>".`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? `For PASS, judge the whole change. Use "PASS - UI - <evidence>" when it adds or changes what a user can do or how the app responds: a flow, a form, navigation, an interaction, a command's behavior. Use "${LOOK_VERDICT}" when only the look or the wording of something existing changed (spacing, color, copy): open each changed page yourself in a locally running copy, at phone and desktop width, and save a screenshot in ${slash(taskDataDir(t.id, env))} (mate checks that the image is there); no other person may look at it after you. In doubt, or when you cannot open the page, use UI. Use "PASS - INTERNAL - <evidence>" when a user sees no difference.` : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - <findings>".`);
     }
-    const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
+    const verdict = codeReview && t.reviewHead ? `PASS - UI - <evidence>, ${LOOK_VERDICT} or PASS - INTERNAL - <evidence>` : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
     parts.push(
       `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - ${verdict} only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,

@@ -7,6 +7,7 @@ import { loadChecks, owedChecks, type Check } from '../src/checks.ts';
 import { acceptDone } from '../src/landing.ts';
 import { mergeTask } from '../src/merge.ts';
 import { briefFile, claimTaskDir, mutateTask, requireTask, saveTask, type Task } from '../src/tasks.ts';
+import { LOOK, saveScreenshot } from './review-fixture.ts';
 import { cleanup, cli, cloneOf, git, makeHome, makeRepo } from './helpers.ts';
 
 export const TEST = 'test/cart.test.js';
@@ -59,7 +60,7 @@ export function shop(t: { after(fn: () => void): void }, mode = 'local-only') {
         const head = put(worktree, work);
         const patch = acceptDone(requireTask(id, env), `ready in branch fix/${id}`, undefined, env);
         assert.equal(patch.localDoneHead, head);
-        mutateTask(id, () => ({ ...patch, status: 'done', verification: { head, risk: 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }), env);
+        mutateTask(id, () => ({ ...patch, status: 'done', verification: { head, risk: more.risk ?? 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }), env);
         return head;
       },
       head: () => requireTask(id, env).localDoneHead as string,
@@ -70,6 +71,7 @@ export function shop(t: { after(fn: () => void): void }, mode = 'local-only') {
         const asks = self.owed().owed.filter((o) => o.role === role).map((o) => o.check.id);
         const at = new Date(Date.now() + reviews).toISOString();
         const record = { id: reviewId, title: 'r', project: 'shop', agent: 'fake', role, cwd: worktree, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: at, updatedAt: at, runs: 1, followUps: [], seen: true, reviewOf: id, reviewHead: self.head(), ...(asks.length ? { asks } : {}) } as Task;
+        if (note === LOOK) saveScreenshot(env, reviewId);
         const patch = acceptDone(record, note, undefined, env);
         saveTask({ ...record, ...patch, status: 'closed', summary: note }, env);
         return requireTask(reviewId, env);

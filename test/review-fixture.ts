@@ -1,6 +1,15 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { taskDataDir } from '../src/paths.ts';
 import { briefFile, mutateTask, type Task, requireTask, saveTask } from '../src/tasks.ts';
+
+/** A look-only verdict whose screenshot `saveScreenshot` puts in the reviewer's folder. */
+export const LOOK = 'PASS - LOOK - opened /cart at 375 and 1280 px, screenshot cart.png';
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+export function saveScreenshot(env: NodeJS.ProcessEnv, review: string, bytes: string | Buffer = PNG, name = 'cart.png'): void {
+  mkdirSync(taskDataDir(review, env), { recursive: true });
+  writeFileSync(join(taskDataDir(review, env), name), bytes);
+}
 
 export function reviewed(env: NodeJS.ProcessEnv, id: string, seedReview = true) {
   const t = requireTask(id, env);

@@ -101,7 +101,7 @@ export interface Task {
   /** A review: the checks its brief asks about, and what it answered (checks.ts). */
   asks?: string[];
   answers?: Record<string, import('./checks.ts').Answer>;
-  reviewVerdict?: 'internal' | 'ui' | 'pass' | 'fail';
+  reviewVerdict?: 'internal' | 'look' | 'ui' | 'pass' | 'fail';
   /** A failed review's report, kept from the moment it was made: a crashed, abandoned or malformed review has none. */
   findings?: string;
   /** Its findings went back to the crew member (overlap.ts). */

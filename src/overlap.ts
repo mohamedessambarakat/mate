@@ -8,7 +8,7 @@ import { returnMessage, VALIDATE_MESSAGE } from './delivery.ts';
 import { withLock } from './fsx.ts';
 import { handoffHead } from './landing.ts';
 import { lockPath } from './paths.ts';
-import { docsOnly, highRisk, reviewsOf, roleOf, roundLimit, standingReview, touchesUi, verdictOf } from './reviews.ts';
+import { docsOnly, highRisk, needsEnduser, reviewsOf, roleOf, roundLimit, standingReview, verdictOf } from './reviews.ts';
 import { readSaid, unreadSaid } from './said.ts';
 import { isActive, memberRun, sendFollowUp, spawnMember } from './squad.ts';
 import { pendingMessages, sendMessage } from './steer.ts';
@@ -16,7 +16,8 @@ import { FINISHED, getTask, listTasks, logFile, mutateTask, requireTask, runnerA
 
 /**
  * The checks of a no-mistakes build, side by side and without a lead turn. A handoff (a `done` on a clean new commit) starts the
- * pipeline and mate's reviews of that same commit: a code review, and an enduser review once the work is known to be user-facing.
+ * pipeline and mate's reviews of that same commit: a code review, and an enduser review once the work is known to need one
+ * (needsEnduser): at once when an interface file changed, or after the code review when the build is low risk.
  *
  *   a review fails           its findings go back in one message, which has the crew member stop the run first. The message waits for
  *                            the other reviews of the commit that are already working, at most MATE_REVIEW_WAIT_SECS (300) after the
@@ -95,13 +96,18 @@ function returnFindings(t: Task, reviews: Task[], heads: string[], env: NodeJS.P
 function missingReviews(t: Task, reviews: Task[], target: string, env: NodeJS.ProcessEnv): string[] {
   const own = ownPaths(t, target);
   const exempt = own && docsOnly(own.paths) && docsOnly(own.history) && !highRisk(t, own.paths, env);
-  const userFacing = (own && touchesUi(own.paths)) || reviews.some((r) => r.reviewVerdict === 'ui');
   const same = changeComparer(t);
   // A check of the user's that applies needs its review, whatever the change is. One added since the reviews began does not.
   const asked = (role: CheckRole): boolean => {
     const began = standingReview(reviews, 'reviewer', target, same).review ?? standingReview(reviews, 'enduser', target, same).review;
     return owedChecks(t, target, env).owed.some((o) => o.role === role && !tooLate(o, began));
   };
+  const wantsCode = !exempt || asked('reviewer');
+  const code = standingReview(reviews, 'reviewer', target, same);
+  // Until the review of this commit has a verdict, what an earlier commit got says nothing about it.
+  const known = code.review && verdictOf(code.review) ? code : { ui: false, look: false };
+  // Undecided waits for the code review, unless none is coming.
+  const facing = needsEnduser(t, reviews, known, own, env) ?? !wantsCode;
   return (['reviewer', 'enduser'] satisfies CheckRole[]).filter((role) => {
     if (latest(reviews, role, target)) return false;
     const ofHandoff = latest(reviews, role, t.handoff as string);
@@ -109,7 +115,7 @@ function missingReviews(t: Task, reviews: Task[], target: string, env: NodeJS.Pr
     if (ofHandoff && (!verdictOf(ofHandoff) || verdictOf(ofHandoff) === 'fail')) return false;
     const last = reviews.filter((r) => roleOf(r) === role && verdictOf(r)).at(-1);
     if (last && verdictOf(last) !== 'fail' && same(last.reviewHead ?? '', target)) return false;
-    return (role === 'enduser' ? userFacing : !exempt) || asked(role);
+    return role === 'enduser' ? facing || asked(role) : wantsCode;
   });
 }
 
