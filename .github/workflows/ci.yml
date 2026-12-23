@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -119,6 +119,9 @@ jobs:
     # macos-report makes a failure visible.
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.lane == 'full'
+    concurrency:
+      group: macos-main
+      queue: max
     timeout-minutes: 20
     runs-on: macos-latest
     steps:

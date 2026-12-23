@@ -5,10 +5,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
 
-const workflow = readFileSync(new URL('./workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-const job = (name) => new RegExp(`^  ${name}:\\n((?:(?:    .*)?\\n)+)`, 'm').exec(workflow)?.[1] ?? assert.fail(`no job ${name}`);
-/** The shell script of a job's only multi-line step, as GitHub runs it. */
-const script = (name) => /^ {8}run: \|\n((?:(?: {10}.*)?\n)+)/m.exec(job(name))?.[1].replaceAll(/^ {10}/gm, '') ?? assert.fail(`no script in ${name}`);
+/** The parsed workflow. Ruby is on GitHub's Ubuntu runners and brings a YAML parser; YAML 1.1 reads the key `on` as true. */
+const { true: triggers, concurrency, jobs } = JSON.parse(
+  execFileSync('ruby', ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load(STDIN.read))'], { input: readFileSync(new URL('./workflows/ci.yml', import.meta.url)), encoding: 'utf8' }),
+);
+const script = (name) => jobs[name].steps.find((step) => step.run)?.run ?? assert.fail(`no script in ${name}`);
+/** The value of a GitHub expression. The ones used here mean the same in JavaScript. */
+const expression = (text, contexts) => {
+  const scope = { always: () => true, fromJSON: JSON.parse, ...contexts };
+  return new Function(...Object.keys(scope), `return (${text});`)(...Object.values(scope));
+};
+/** The value of a workflow field, which may hold `${{ }}` expressions. */
+const value = (field, contexts) => {
+  if (typeof field !== 'string') return field;
+  const whole = /^\$\{\{((?:(?!\}\}).)*)\}\}$/.exec(field);
+  return whole ? expression(whole[1], contexts) : field.replaceAll(/\$\{\{(.*?)\}\}/g, (_, text) => expression(text, contexts));
+};
+const starts = (job, contexts) => job.if === undefined || Boolean(/^\$\{\{/.test(job.if) ? value(job.if, contexts) : expression(job.if, contexts));
+/** The runner labels a job asks for, over all its matrix entries. */
+const runners = (job, contexts) => {
+  const matrix = Object.entries(value(job.strategy?.matrix, contexts) ?? {});
+  const entries = matrix.flatMap(([key, list]) => (key === 'include' ? list : value(list, contexts).map((item) => ({ [key]: item }))));
+  return (entries.length > 0 ? entries : [{}]).flatMap((entry) => value(job['runs-on'], { ...contexts, matrix: entry }));
+};
 const bash = (text, options) => spawnSync('bash', ['-e', '-o', 'pipefail', '-c', text], { encoding: 'utf8', ...options });
 
 /** What the changes job hands to the other jobs when the base revision holds `classifier` (none: the file is missing). */
@@ -43,8 +62,7 @@ it('runs every shard of Node 24, Node 24.3.0 and Windows for a source change or 
     assertWhole(linuxShards(picked, '24'), 'Node 24');
     assertWhole(linuxShards(picked, '24.3.0'), 'Node 24.3.0');
   }
-  const windows = /shard: \[(.+)\]/.exec(job('windows-shard'))?.[1] ?? assert.fail('no Windows shards');
-  assertWhole(windows.split(', ').map((shard) => shard.replaceAll("'", '')), 'Windows');
+  assertWhole(jobs['windows-shard'].strategy.matrix.shard, 'Windows');
 });
 
 it('runs the whole suite on Node 24 alone for a text change, and nothing for a docs change', () => {
@@ -57,13 +75,40 @@ it('runs the whole suite on Node 24 alone for a text change, and nothing for a d
 });
 
 it('starts macOS for a source change on main and never for a pull request', () => {
-  assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n\n/m);
-  assert.match(job('macos'), /^ {4}if: github\.event_name == 'push' && needs\.changes\.outputs\.lane == 'full'$/m);
-  assert.deepEqual(workflow.match(/runs-on: macos\S*/g), ['runs-on: macos-latest'], 'no other job uses macOS');
+  assert.deepEqual(Object.keys(triggers).sort(), ['pull_request', 'push']);
+  assert.deepEqual(triggers.push, { branches: ['main'] });
+  const macosJobs = (event, lane) => {
+    const steps = { pick: { outputs: pick(`console.log('${lane}')`) } };
+    const outputs = Object.fromEntries(Object.entries(jobs.changes.outputs).map(([name, field]) => [name, value(field, { steps })]));
+    const contexts = { github: event, needs: { changes: { result: 'success', outputs } } };
+    return Object.keys(jobs).filter((name) => starts(jobs[name], contexts) && runners(jobs[name], contexts).some((label) => /macos/i.test(label)));
+  };
+  for (const lane of ['full', 'linux', 'skip']) {
+    assert.deepEqual(macosJobs({ event_name: 'pull_request', ref: 'refs/pull/1/merge' }, lane), [], `pull request, ${lane}`);
+    assert.deepEqual(macosJobs({ event_name: 'push', ref: 'refs/heads/main' }, lane), lane === 'full' ? ['macos'] : [], `main, ${lane}`);
+  }
+});
+
+it('keeps the run of every push to main, and only the newest run of a pull request', () => {
+  const run = (event_name, ref, sha) => {
+    const contexts = { github: { workflow: 'CI', event_name, ref, sha } };
+    return { group: value(concurrency.group, contexts), cancels: value(concurrency['cancel-in-progress'], contexts), macos: value(jobs.macos.concurrency.group, contexts) };
+  };
+  const [first, second] = ['a', 'b'].map((sha) => run('push', 'refs/heads/main', sha));
+  assert.notEqual(first.group, second.group);
+  assert.equal(first.cancels, false);
+  const [older, newer, other] = [['1', 'c'], ['1', 'd'], ['2', 'e']].map(([pr, sha]) => run('pull_request', `refs/pull/${pr}/merge`, sha));
+  assert.equal(older.group, newer.group);
+  assert.notEqual(older.group, other.group);
+  assert.equal(older.cancels, true);
+  assert.equal(first.macos, second.macos, 'macOS runs one at a time');
+  assert.equal(jobs.macos.concurrency.queue, 'max', 'a waiting macOS job is not replaced');
+  assert.ok(!jobs.macos.concurrency['cancel-in-progress']);
 });
 
 it('passes the required check only when every Linux and Windows job that should run passed', () => {
-  assert.match(job('required'), /needs: \[changes, test, windows-shard\]\n {4}if: always\(\)/);
+  assert.deepEqual([...jobs.required.needs].sort(), ['changes', 'test', 'windows-shard']);
+  assert.equal(jobs.required.if, 'always()');
   const required = (env) => bash(script('required'), { env: { ...process.env, CHANGES: 'success', RUN: 'true', TEST: 'success', WINDOWS: 'true', SHARDS: 'success', ...env } }).status === 0;
   assert.equal(required({}), true);
   assert.equal(required({ WINDOWS: 'false', SHARDS: 'skipped' }), true);
