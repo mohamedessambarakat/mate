@@ -249,12 +249,16 @@ describe('context rotation', () => {
       '} else process.exit(0);',
     ]);
     try {
+      const config = join(home(env), 'config', 'config.json');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), hideConnectors: ['Slack'] }));
       const r = cli(env, []);
       assert.equal(r.code, 0, r.err);
       assert.match(r.err, /starting a fresh session \(context rotation\)/);
       const state = join(home(env), 'state');
       assert.equal(readFileSync(join(state, 'fake-runs'), 'utf8'), 'xx', 'exactly two sessions');
-      assert.equal(JSON.parse(readFileSync(join(state, 'mate-settings.json'), 'utf8')).autoCompactWindow, 375_000, 'compaction, 33K before this window, comes after the rotation point (300K)');
+      const settings = JSON.parse(readFileSync(join(state, 'mate-settings.json'), 'utf8'));
+      assert.deepEqual(settings.deniedMcpServers, [{ serverName: 'claude.ai Slack' }], "the config's hidden connectors reach the lead's session");
+      assert.equal(settings.autoCompactWindow, 375_000, 'compaction, 33K before this window, comes after the rotation point (300K)');
       assert.ok(!readFileSync(join(state, 'prompt-1.md'), 'utf8').includes(ROTATED_NOTE));
       assert.ok(readFileSync(join(state, 'prompt-2.md'), 'utf8').includes(ROTATED_NOTE));
       assert.equal(existsSync(rotatePath(env)), false);

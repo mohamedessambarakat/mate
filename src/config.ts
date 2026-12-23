@@ -50,6 +50,11 @@ export interface Config {
    * 33K back), so a long task does not re-read an ever larger context on every call. 0 leaves the user's own setting.
    */
   memberContextTokens: number;
+  /**
+   * claude.ai connectors hidden from mate's Claude Code sessions on this machine, the lead's and the crew's: the names `claude mcp list`
+   * shows, with or without "claude.ai ". Left out: every session has them all.
+   */
+  hideConnectors?: string[];
   /** How many crew members run at once (capacity.ts). Left out: only the memory check above. */
   laneCapacity?: LaneConfig;
   /** At most this many crew members of a project at once. */
@@ -61,7 +66,7 @@ const RETIRED_KEYS: readonly string[] = ['checkTimeoutMin', 'armMb', 'maxArms'];
 /** Keys renamed since: the old name is still read. */
 const RENAMED_KEYS: Record<string, string> = { amigo: 'lead' };
 
-const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
+const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'hideConnectors', 'laneCapacity', 'projectCapacity'];
 
 /** The smallest autoCompactWindow Claude Code takes. */
 export const MIN_CONTEXT_TOKENS = 100_000;
@@ -183,6 +188,7 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
   if (typeof rotateAtTokens !== 'number' || !Number.isInteger(rotateAtTokens) || rotateAtTokens < 0) throw new Error(`${where}: "rotateAtTokens" must be a whole number of tokens, 0 or more (0 never rotates)`);
   const memberContextTokens = o.memberContextTokens ?? STARTER_CONFIG.memberContextTokens;
   if (typeof memberContextTokens !== 'number' || !Number.isInteger(memberContextTokens) || (memberContextTokens !== 0 && memberContextTokens < MIN_CONTEXT_TOKENS)) throw new Error(`${where}: "memberContextTokens" must be a whole number of tokens, ${MIN_CONTEXT_TOKENS} or more, or 0 (the user's own setting)`);
+  if (o.hideConnectors !== undefined && !isTextList(o.hideConnectors)) throw new Error(`${where}: "hideConnectors" must be a list of connector names, such as ["Slack"]`);
   if (o.defaultAgent !== undefined && !(o.defaultAgent in agents)) throw new Error(`${where}: defaultAgent "${o.defaultAgent}" is not in "agents"`);
   const lead = o.lead === undefined ? undefined : validateLead(o.lead, `${where}: lead`);
   const categories = o.categories === undefined ? undefined : validateCategories(o.categories, `${where}: categories`);
@@ -215,6 +221,7 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
     reserveMb,
     rotateAtTokens,
     memberContextTokens,
+    ...(o.hideConnectors?.length ? { hideConnectors: o.hideConnectors.map((name) => name.trim()) } : {}),
     ...(o.laneCapacity === undefined ? {} : { laneCapacity: validateLaneCapacity(o.laneCapacity, `${where}: laneCapacity`) }),
     ...(o.projectCapacity === undefined ? {} : { projectCapacity: validateProjectCapacity(o.projectCapacity, `${where}: projectCapacity`) }),
   };

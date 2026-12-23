@@ -89,11 +89,18 @@ export function claudeMateTemplate(template: string[], settingsFile: string, pro
 }
 
 /**
+ * The setting that hides single claude.ai connectors from one session (Config.hideConnectors): Claude Code matches a connector by its
+ * exact display name, "claude.ai <name>", and adds these to any the user denies in their own settings.
+ */
+const denied = (connectors: readonly string[]): Record<string, unknown> =>
+  connectors.length ? { deniedMcpServers: connectors.map((name) => ({ serverName: `claude.ai ${name.replace(/^claude\.ai\s+/i, '')}` })) } : {};
+
+/**
  * Mate's settings: accept messages from crew members, and the supervision hooks (supervise.ts). `window` keeps the user's own
  * autoCompactWindow from compacting the lead before it rotates (rotate.ts claudeWindow); null leaves the user's setting.
  */
-export function mateSettings(window: number | null = null): Record<string, unknown> {
-  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(window ? { autoCompactWindow: window } : {}), hooks: mateHooks() };
+export function mateSettings(window: number | null = null, hideConnectors: readonly string[] = []): Record<string, unknown> {
+  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(window ? { autoCompactWindow: window } : {}), ...denied(hideConnectors), hooks: mateHooks() };
 }
 
 /** mate's status line: it keeps Claude Code's usage reading for the quota-aware pick (quota.ts), then shows the user's own. */
@@ -103,10 +110,10 @@ const statusLine = (): Record<string, unknown> => ({ type: 'command', command: `
  * Hook commands run in whatever shell Claude Code uses, so they start with a bare `node` (on PATH wherever mate
  * runs) and a quoted script path with forward slashes, which bash, cmd.exe and PowerShell all read the same way.
  */
-export function memberSettings(contextTokens: number, stopTimeoutSeconds = 15): Record<string, unknown> {
+export function memberSettings(contextTokens: number, hideConnectors: readonly string[] = [], stopTimeoutSeconds = 15): Record<string, unknown> {
   const hook = (name: string, timeout = 15) => [{ hooks: [{ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _hook ${name}`, timeout }] }];
   // A --settings file wins over ~/.claude/settings.json, so the crew's window holds whatever the user set for their own sessions.
-  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(contextTokens ? { autoCompactWindow: contextTokens } : {}), hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
+  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(contextTokens ? { autoCompactWindow: contextTokens } : {}), ...denied(hideConnectors), hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
 }
 
 /** The crew member part only Claude crew members get. */

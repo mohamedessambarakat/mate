@@ -122,7 +122,9 @@ describe('remote crew members: a build on the machine, end to end', () => {
     const w = world();
     try {
       const pcConfig = join(w.env.MATE_HOME as string, 'config', 'config.json');
-      writeFileSync(pcConfig, JSON.stringify({ ...JSON.parse(readFileSync(pcConfig, 'utf8')), memberContextTokens: 250_000 }));
+      writeFileSync(pcConfig, JSON.stringify({ ...JSON.parse(readFileSync(pcConfig, 'utf8')), memberContextTokens: 250_000, hideConnectors: ['PC only'] }));
+      mkdirSync(join(w.satHome, 'config'), { recursive: true });
+      writeFileSync(join(w.satHome, 'config', 'config.json'), JSON.stringify({ hideConnectors: ['Slack'] }));
       const spawned = cli(w.env, ['spawn', '--project', 'repo'], BRIEF);
       assert.equal(spawned.code, 0, spawned.err);
       const id = idFrom(spawned.out);
@@ -130,6 +132,7 @@ describe('remote crew members: a build on the machine, end to end', () => {
       assert.equal(first.machine, 'fake-mac');
       const settings = JSON.parse(readFileSync(join(w.satHome, 'state', 'tasks', id, 'claude-settings.json'), 'utf8'));
       assert.equal(settings.autoCompactWindow, 250_000, "the PC's crew context size, not the machine's own");
+      assert.deepEqual(settings.deniedMcpServers, [{ serverName: 'claude.ai Slack' }], "the machine's own list of hidden connectors, not the PC's");
       assert.equal(first.worktree, null, 'no worktree path of the machine is recorded as a local one');
       assert.equal(first.cwd, '');
       assert.ok(first.remote!.worktree.startsWith(w.satHome), `its worktree is in the Mac's pool (${first.remote!.worktree}), not the PC's`);

@@ -376,6 +376,7 @@ Everything you can tune is in one file, `~/.mate/config/config.json`. `mate setu
 | `locked` | `true` beside a `model` (in `lead` or in a category's entry) keeps exactly that model: `mate models update` leaves it alone. |
 | `agents`, `defaultAgent` | How each agent CLI is started: see [Agents](#agents). |
 | `memberMb`, `reserveMb`, `rotateAtTokens`, `memberContextTokens` | Memory and context limits: see [Agents](#agents). |
+| `hideConnectors` | claude.ai connectors to keep out of mate's own Claude Code sessions on this machine, the lead's and the crew's, for example `["Slack", "Google Drive"]`: every connector costs context in every session. Use the names `claude mcp list` shows, spelled exactly (the `claude.ai ` in front is optional); a name that matches nothing hides nothing, without a warning. Claude Code reports the hidden ones as blocked by policy. Left out: nothing is hidden. Your own sessions are not touched. A remote crew member follows the list in its own machine's config. Codex sessions are not affected. |
 | `laneCapacity` | How many crew members run at once: `{ "cap": 4, "admitSpawns": true }`, or `"cap": "auto"` to measure memory, CPU and disk (with `maxLanes` as a ceiling). Also `minAvailGb`, `minDiskGb`, `maxLoad1` and `reserveFlags` (`[{ "path": "~/busy", "label": "rendering" }]`: nothing starts while that file exists). Without `admitSpawns` it only reports (`mate capacity`). |
 | `projectCapacity` | At most this many crew members of a project at once: `{ "my-app": 1 }`. |
 

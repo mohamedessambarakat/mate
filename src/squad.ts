@@ -747,7 +747,7 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
   }
   let trustAdded = false;
   if (claude) {
-    writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens));
+    writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens, loadConfig(env).hideConnectors));
     trustAdded = trustMemberFolder(t, env);
   }
   if (codex) trustCodexFolder(t, env);
@@ -1395,7 +1395,7 @@ function leadLaunch(agent: string, config: Config, prompt: string, env: NodeJS.P
     launch: buildLaunch([cmd, ...claudeProfileArgs(own), ...args], { prompt, promptFile: file }, env),
     prepare: () => {
       writeFileSync(file, prompt);
-      writeJsonAtomic(settings, mateSettings(claudeWindow(config.rotateAtTokens)));
+      writeJsonAtomic(settings, mateSettings(claudeWindow(config.rotateAtTokens), config.hideConnectors));
     },
   };
 }
