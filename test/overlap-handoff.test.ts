@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { reportStatus } from '../src/report.ts';
-import { getTask, listTasks } from '../src/tasks.ts';
+import { getTask, listTasks, mutateTask } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
 import { cleanup, cli, git, idFrom, makeHome, makeRepo, startBacklog, waitFor } from './helpers.ts';
 import { handoffBuild } from './overlap-fixture.ts';
@@ -122,6 +122,18 @@ describe('the handoff of a no-mistakes build', () => {
       assert.equal(b.look().filter((w) => problem.test(w)).length, 1);
       assert.deepEqual(b.look(), [], 'said once');
       assert.ok(b.look(Date.now() + 130_000).some((w) => w.startsWith(`signal: ${b.id} done`)), 'the message is still unread');
+    } finally {
+      b.end();
+    }
+  });
+
+  it('leaves no review behind when the build is closed while its checkout is being set up', async () => {
+    const b = await handoffBuild({ FAKE_TREEHOUSE_GET_DELAY_MS: '3000' });
+    try {
+      b.handoff();
+      await until('its checkout is being leased', () => /"--lease-holder","review-/.test(readFileSync(join(b.dir, 'treehouse.log'), 'utf8')));
+      mutateTask(b.id, () => ({ status: 'closed' }), b.env);
+      await until('the review is set up and closed again', () => b.review()?.status === 'closed');
     } finally {
       b.end();
     }

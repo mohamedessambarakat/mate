@@ -156,7 +156,7 @@ describe('terminal backend selection', () => {
   it('the bare start, brief and spawn refuse outside herdr-app before they start anything', () => {
     const { dir, env } = makeHome();
     try {
-      assert.equal(cli(env, ['add', makeRepo(join(dir, 'p'))]).code, 0);
+      assert.equal(cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']).code, 0);
       const outside = { ...env, MATE_TERMINAL: '', HC_TERMINAL_ID: '', TERM_PROGRAM: 'xterm' };
       for (const args of [['--dry-run'], ['brief'], ['spawn', '--project', 'p']]) {
         const r = cli(outside, args, 'Title: x');
@@ -1016,7 +1016,7 @@ describe('memory gate and wait', () => {
     try {
       const low = { ...env, MATE_FREE_MB: '10' };
       writeFileSync(join(env.MATE_HOME as string, 'config', 'config.json'), readFileSync(join(env.MATE_HOME as string, 'config', 'config.json'), 'utf8').replace('"memberMb":0', '"memberMb":600').replace('"reserveMb":0', '"reserveMb":2048'));
-      for (const p of ['a', 'b']) cli(low, ['add', makeRepo(join(dir, p))]);
+      for (const p of ['a', 'b']) cli(low, ['add', makeRepo(join(dir, p)), '--mode', 'local-only']);
       const first = cli(low, ['spawn', '--project', 'a'], 'Title: one\nMODE:hold').out;
       assert.match(first, /^Started/);
       const second = cli(low, ['spawn', '--project', 'b'], 'Title: two').out;
@@ -1053,12 +1053,12 @@ describe('memory gate and wait', () => {
   it('wait returns when a crew member finishes and says so when nothing is open', async () => {
     const { dir, env } = makeHome();
     try {
-      cli(env, ['add', makeRepo(join(dir, 'p'))]);
+      cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']);
       assert.match(cli(env, ['wait']).out, /Nothing is running or queued/);
       const out = cli(env, ['spawn', '--project', 'p'], 'Title: write').out;
       const id = /task:\s+(\S+)/.exec(out)![1]!;
       const waited = cli(env, ['wait', id, '--timeout-min', '1']);
-      assert.match(waited.out, new RegExp(`${id}  done[\\s\\S]*wrote member-output\\.txt`));
+      assert.match(waited.out, new RegExp(`${id}  done[\\s\\S]*ready in branch`));
       assert.equal((await waitFor(id, env, ['done'])).seen, true);
       assert.match(cli(env, ['inbox']).out, /Inbox empty/, 'wait marks results seen');
     } finally {

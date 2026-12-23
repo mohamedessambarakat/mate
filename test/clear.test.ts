@@ -140,7 +140,7 @@ describe('mate clear', () => {
   it('removes an idle worktree, and leaves a leased one and a dirty one', async () => {
     const { dir, env } = clearHome();
     try {
-      assert.equal(cli(env, ['add', addOrigin(dir, makeRepo(join(dir, 'repo'))), '--name', 'repo']).code, 0);
+      assert.equal(cli(env, ['add', addOrigin(dir, makeRepo(join(dir, 'repo'))), '--name', 'repo', '--mode', 'local-only']).code, 0);
       const id = idFrom(cli(env, ['spawn', '--project', 'repo'], 'MODE:hold MODE:nocommit').out);
       await waitFor(id, env, ['running']);
       assert.deepEqual(labels(leftovers(env).groups, 'worktrees'), [], 'leased to a running task');

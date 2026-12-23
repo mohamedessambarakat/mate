@@ -138,6 +138,8 @@ function step(id: string, env: NodeJS.ProcessEnv, now: number): string[] {
     try {
       const { task } = spawnMember({ review: id, role, brief: '', ...(t.mateAddress ? { mateAddress: t.mateAddress } : {}) }, {}, env);
       out.push(`Started ${task.id} (${role}) on ${target}.`);
+      // Setting a review up takes seconds: the build may have been closed meanwhile.
+      if (!overlaps(getTask(id, env))) return [...out, ...closeMember(task.id, { force: true }, env)];
     } catch (err) {
       const problem = `the ${role} review of ${target.slice(0, 12)} could not start: ${(err as Error).message} Start it by hand: mate spawn --review ${id}${role === 'reviewer' ? '' : ` --role ${role}`}`;
       note(t, { problem }, env);

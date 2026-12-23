@@ -105,7 +105,8 @@ describe('mate remove', () => {
   it('unregisters a project and keeps its clone; --delete-clone removes it; open tasks and unknown names are refused', async () => {
     const { dir, env } = makeHome();
     try {
-      const { clone } = project(dir, env);
+      // local-only: a no-mistakes handoff would go straight on to validation and review.
+      const { clone } = project(dir, env, '--mode', 'local-only');
       assert.match(cli(env, ['remove', 'nope']).err, /Unknown project "nope"/);
       assert.match(cli(env, ['remove']).err, /remove needs a project/);
 
@@ -334,7 +335,8 @@ describe('worktrees from the pool', () => {
   it("a build starts from origin's tip on a branch named after it, never from the clone's checkout, and goes back to the pool", async () => {
     const { dir, env } = makeHome();
     try {
-      const { repo, clone } = project(dir, env);
+      // local-only: a no-mistakes handoff would go straight on to validation and review.
+      const { repo, clone } = project(dir, env, '--mode', 'local-only');
       // The clone's checkout drifts: a feature branch with a local commit. Origin moves on meanwhile.
       git(clone, 'checkout', '-q', '-b', 'stray');
       git(clone, 'commit', '-q', '--allow-empty', '-m', 'local only');
