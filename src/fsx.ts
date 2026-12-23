@@ -66,12 +66,22 @@ export function withLock<T>(lockPath: string, fn: () => T, staleMs = 60_000, wai
   const started = Date.now();
   const token = `${process.pid} ${Math.random().toString(36).slice(2, 12)}`;
   let checkedReuse = '';
+  let refusedSince: number | null = null;
   for (;;) {
     try {
       writeFileSync(lockPath, token, { flag: 'wx' });
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      // On Windows a lock file its holder is deleting right now still blocks its name: that is a lock being freed, not a missing permission.
+      if (code === 'EPERM' && process.platform === 'win32') {
+        refusedSince ??= Date.now();
+        if (Date.now() - refusedSince > 5_000) throw err;
+        sleepSync(10);
+        continue;
+      }
+      if (code !== 'EEXIST') throw err;
+      refusedSince = null;
       try {
         const held = readFileSync(lockPath, 'utf8');
         const holder = Number(held.split(' ')[0]);

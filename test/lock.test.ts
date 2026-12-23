@@ -45,6 +45,18 @@ describe('withLock', () => {
       cleanup(dir);
     }
   });
+
+  it('waits when the lock is being freed at that moment (on Windows its name is then refused, not taken)', async () => {
+    const dir = tmpDir();
+    try {
+      const fsx = pathToFileURL(join(codeRoot, 'src', 'fsx.ts')).href;
+      const script = `import { withLock } from ${JSON.stringify(fsx)}; for (let i = 0; i < 1000; i++) withLock(${JSON.stringify(join(dir, 'x.lock'))}, () => {}, 60_000, 60_000);`;
+      const all = Array.from({ length: 4 }, () => new Promise((done) => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'inherit' }).on('exit', done)));
+      assert.deepEqual(await Promise.all(all), [0, 0, 0, 0]);
+    } finally {
+      cleanup(dir);
+    }
+  });
 });
 
 describe('run', () => {
