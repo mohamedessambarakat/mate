@@ -221,6 +221,7 @@ Delivery contract: mode=direct-PR
 Build branch: ${branch}
 This build ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.${riskRouted ? '\nThis route is for low or normal risk. If the work reaches dependencies, CI, hooks, infrastructure, auth, payments, sensitive data, migrations, production configuration or another high-impact area, report needs-decision before pushing. mate will reassess delivery.' : ''}
 The task is complete only when committed on your branch.
+Before the first push and every later one (a CI repair, a review fix, an update from main), commit, run \`node "${p(cliPath)}" preflight\` and push only when it passes; "No mapped tests selected" counts as a pass.
 When it is implemented and committed, push your branch and open a PR with \`gh pr create\` that is ready for review, not a draft.
 Before you report done, read the PR back from GitHub and confirm it is not a draft ${DRAFT_CHECK}
 A draft cannot be merged, so a done report on one leaves the merge unasked.

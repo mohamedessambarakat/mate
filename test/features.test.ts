@@ -19,6 +19,10 @@ it('selects existing focused tests for Mate workflow changes', () => {
     assert.deepEqual(selectTests(map, [changed]), [expected]);
     assert.ok(existsSync(new URL('../' + expected, import.meta.url)));
   }
+  for (const changed of ['src/squad.ts', 'src/landing.ts']) {
+    const selected = selectTests(map, [changed]);
+    for (const expected of ['test/flow.test.ts', 'test/home.test.ts', 'test/safety-pr.test.ts']) assert.ok(selected.includes(expected), changed + ' selects ' + expected);
+  }
   assert.deepEqual(selectTests(map, ['docs/design/2026-12-17-mate-ui-mockup.html']), []);
 });
 

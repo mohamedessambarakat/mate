@@ -74,6 +74,8 @@ describe('brief scaffold', () => {
     assert.match(dodBlock('no-mistakes', 'fix/one'), /NEVER pass `--yes`/);
     assert.match(dodBlock('no-mistakes', 'fix/one'), /done "PR <url> checks green"/);
     assert.match(dodBlock('direct-PR', 'fix/one'), /Do NOT run \/no-mistakes/);
+    assert.match(dodBlock('direct-PR', 'fix/one'), /Before the first push and every later one.*preflight` and push only when it passes; "No mapped tests selected" counts as a pass/);
+    for (const mode of ['no-mistakes', 'local-only'] as const) assert.doesNotMatch(dodBlock(mode, 'fix/one'), /preflight/);
     assert.match(dodBlock('local-only', 'fix/one'), /done "ready in branch fix\/one"/);
   });
 
