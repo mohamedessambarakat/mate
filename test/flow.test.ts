@@ -51,7 +51,7 @@ describe('dependent tasks', () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'repo'));
-      cli(env, ['add', repo]);
+      cli(env, ['add', repo, '--mode', 'local-only']);
       mkdirSync(join(dir, 'plain'));
       cli(env, ['add', join(dir, 'plain')]);
       const first = idFrom(cli(env, ['spawn', '--project', 'repo'], 'Title: Doomed').out);
@@ -78,7 +78,7 @@ describe('project notes', () => {
   it('note adds a line and the next crew member prompt includes it', async () => {
     const { dir, env } = makeHome();
     try {
-      cli(env, ['add', makeRepo(join(dir, 'p')), '--notes', 'Never touch .env.']);
+      cli(env, ['add', makeRepo(join(dir, 'p')), '--notes', 'Never touch .env.', '--mode', 'local-only']);
       const noted = cli(env, ['note', 'p', 'Use', 'the', 'v2', 'endpoint.']);
       assert.equal(noted.code, 0, noted.err);
       assert.match(noted.out, /Added to the notes of p/);
@@ -105,7 +105,7 @@ describe('issues and pull requests', () => {
     const env = { ...base, ...gh.env };
     try {
       const repo = makeRepo(join(dir, 'repo'));
-      cli(env, ['add', repo]);
+      cli(env, ['add', repo, '--mode', 'local-only']);
       const briefFile = join(dir, 'brief.md');
       writeFileSync(briefFile, "## Intent\nFix the footer link from the issue.\n## mate spec\nOnly touch the footer.\nDone when:\n- [ ] the link works (check: open it)\n");
       const rejected = cli(env, ['spawn', '--project', 'repo', '--dry-run'], '## Intent\n- [ ] ignored\n## mate spec\nFix footer');

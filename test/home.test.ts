@@ -293,7 +293,7 @@ describe('spawn and the queue lock', () => {
   it('concurrent spawns with the same title get different branches, even while the first is still leasing', async () => {
     const { dir, env } = makeHome();
     try {
-      project(dir, env);
+      project(dir, env, '--mode', 'local-only');
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '3000' };
       const brief = "Title: Same words\n## Intent\nSame.\n## mate spec\nSmall.\n- [ ] output\n";
       const first = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
@@ -311,7 +311,7 @@ describe('spawn and the queue lock', () => {
   it('a remove cannot slip in while a spawn leases its worktree: the claimed crew member counts as open', async () => {
     const { dir, env } = makeHome();
     try {
-      project(dir, env);
+      project(dir, env, '--mode', 'local-only');
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '4000' };
       const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Intent\nSlow.\n## mate spec\nSmall.\n- [ ] output\n");
       const log = join(dir, 'treehouse.log');
@@ -374,7 +374,7 @@ describe('worktrees from the pool', () => {
   it('refuses a worktree that is not isolated, and a pooled slot that is dirty, leaving it leased', async () => {
     const { dir, env: base } = makeHome();
     try {
-      const { clone } = project(dir, base);
+      const { clone } = project(dir, base, '--mode', 'local-only');
       // A treehouse that answers with the clone itself.
       const evilDir = join(dir, 'evil');
       mkdirSync(evilDir);
