@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { forgetFolder } from './claude.ts';
 import { isCodex, updateMemberProfile } from './codex.ts';
+import { loadChecks, orphans } from './checks.ts';
 import { loadConfig } from './config.ts';
 import { branchSha, deleteBranch, deleteBranchIfUnused, removeWorktree, worktreeRun } from './git.ts';
 import { landedCommit, landedWork } from './landing.ts';
@@ -212,6 +213,8 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
     }
     const closed = mutateTask(id, () => ({ status: 'closed', pid: null, closer: undefined, ...(committed ? { committed } : {}) }), env);
     out.push(`Closed ${id}.`);
+    const left = closed.mode ? orphans(loadChecks(closed.project, env), env).filter((c) => c.build === id) : [];
+    if (left.length) out.push(`Nobody makes ${left.map((c) => `the check ${c.id}`).join(' and ')} real now. Give each to the build that fixes it (mate checks ${closed.project} add --same-as <id> --build <id>), or drop it.`);
     // The watcher's checks registered for this task end with it.
     for (const c of listChecks(env)) if (c.task === id && removeCheck(c.name, env)) out.push(`Removed check ${c.name}.`);
     if (closed.backlogItem) {

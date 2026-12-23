@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { cliPath } from '../src/paths.ts';
+import { applyHook } from '../src/squad.ts';
 import { REMOTE_UNREACHABLE_MS, silentFor, syncRemote } from '../src/remote.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { stoppedResponding } from '../src/watch.ts';
@@ -178,6 +179,35 @@ describe('remote crew members: a build on the machine, end to end', () => {
       syncRemote(w.env);
       assert.equal(getTask(id, w.env)!.remote!.pending, 0);
 
+      // A correction becomes a check: the build hears of it on its machine, and the review here answers it.
+      const changed = git(w.clone, 'diff', '--name-only', done.baseSha as string, head).trim().split('\n')[0]!;
+      const check = (kind: string, says: string) => cli(w.env, ['checks', 'repo', 'add', '--kind', kind, '--says', says, '--covers', changed, '--build', id]);
+      const asTest = check('test', 'The output has one line.');
+      assert.equal(asTest.code, 0, asTest.err);
+      const told = (await import('node:fs')).readdirSync(inboxDir).filter((f) => f.endsWith('.msg'));
+      assert.match(readFileSync(join(inboxDir, told[0]!), 'utf8'), new RegExp(`becomes the check "the-output-has-one-line"[\\s\\S]*commit ${head}`));
+      assert.equal(cli(w.env, ['checks', 'repo', 'drop', 'the-output-has-one-line', '--once']).code, 0);
+      assert.equal(check('question', 'The words are friendly.').code, 0);
+      assert.match(cli({ ...w.env, ...JSON.parse(w.env.FAKE_HC_ENV as string), MATE_HOME: w.satHome }, ['checks', 'repo']).err, /satellite home/);
+
+      // The user chats with it on its machine: recorded here, and no news for the lead.
+      const mac = { ...w.env, ...JSON.parse(w.env.FAKE_HC_ENV as string), MATE_HOME: w.satHome };
+      mutateTask(id, () => ({ seen: true }), w.env);
+      const turn = async (key: string, words: string) => {
+        await applyHook('prompt', { prompt: 'hello there' }, id, mac);
+        syncRemote(w.env);
+        reportStatus(id, 'note', words, { key }, mac);
+        assert.equal(await applyHook('stop', { last_assistant_message: 'Sure.' }, id, mac), '');
+        syncRemote(w.env);
+        return getTask(id, w.env)!;
+      };
+      const chatted = await turn('user-note', 'They like the output.');
+      assert.deepEqual([chatted.status, chatted.seen], ['done', true]);
+      assert.doesNotMatch(scan(w.env).map((x) => x.reason).join(), /corrected/);
+      await turn('user-correction', 'The output lacks a line.');
+      assert.match(scan(w.env).map((x) => x.reason).join(), new RegExp(`check: ${id}: the user corrected the work`));
+      assert.match(cli(w.env, ['merge', id, '--approved', '--expected-head', head]).err, /They like the output[\s\S]*The output lacks a line/);
+
       // Merge it on green, then close: the Mac's worktree goes back to its pool.
       writeFileSync(w.prFile, JSON.stringify(prState(head, done.branch as string)));
       assert.equal(cli(w.env, ['add', w.source, '--name', 'repo', '--yolo']).code, 0);
@@ -187,7 +217,8 @@ describe('remote crew members: a build on the machine, end to end', () => {
       const reviewer = await waitFor(review, w.env, ['done', 'failed']);
       assert.equal(reviewer.reviewHead, head);
       assert.equal(git(reviewer.cwd, 'rev-parse', 'HEAD').trim(), head);
-      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env);
+      assert.throws(() => reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env), /asks about the-words-are-friendly/);
+      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output [check:the-words-are-friendly pass]', {}, w.env);
       const closed = cli(w.env, ['close', review]);
       assert.equal(closed.code, 0, closed.err);
       reviewed(w.env, id, false);

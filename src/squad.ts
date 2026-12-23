@@ -1,5 +1,6 @@
 import { linkRequest, readRequest } from './turnaround.ts';
-import { reviewHead } from './landing.ts';
+import { reviewHead, workState } from './landing.ts';
+import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
 import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -35,12 +36,13 @@ import { fetchIssue, type Issue } from './github.ts';
 import { cliPath, codeRoot, draftsDir, home, lockPath, scratchDir, stateDir, taskDataDir, taskDir } from './paths.ts';
 import { beginNotice, finishNotice, noticesPending, takeNotices, type Notice } from './notices.ts';
 import { killTree } from './proc.ts';
+import { describeSaid, readSaid, saidLines, unreadSaid, UNSAID, USER_CORRECTION, USER_NOTE } from './said.ts';
 import { settingsTrustProblem } from './trust.ts';
 import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
-import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
-import { processStarted } from './session.ts';
+import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
+import { controlRefusal, processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
 import { updateTestSetup } from './testsetup.ts';
@@ -144,7 +146,7 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - [correction:short-technical-slug] <findings>". Reuse existing project slugs for the same behavior. For repeat failures check the regression test actually fails before the fix and passes after it.`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - <findings>".`);
     }
     const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
@@ -160,6 +162,8 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
   }
   parts.push(`## Project notes (hard rules)\n\n${notes?.trim() || 'None.'}`);
   parts.push(`## Brief\n\n${brief.trim()}`);
+  const own = ownChecks(t, env);
+  if (own.length) parts.push(`## Checks this build must add\n\n${own.map(makeText).join('\n\n')}`);
   if (t.followUps.length) {
     if (t.summary) parts.push(`## Your previous run ended with\n\n${t.summary}`);
     parts.push(`## Follow-ups from mate (newest last)\n\n${t.followUps.map((m, i) => `${i + 1}. ${m.trim()}`).join('\n')}`);
@@ -367,6 +371,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     input = { ...input, brief: own.brief };
     reviewSince = own.since;
   }
+  // The user's earlier corrections this review has to answer (checks.ts), whoever wrote its brief.
+  const owed: Owed[] = built && target ? owedChecks(built, target, env).owed.filter((o) => o.role === role?.name) : [];
+  if (owed.length) input = { ...input, brief: `${input.brief.trim()}\n\n${askSection(owed, target as string)}` };
   const wanted = { ...input, ...(role?.category && !ownProfile ? { category: role.category } : {}), ...(built ? { builder: { agent: built.agent, model: built.model } } : {}) };
   const dispatched = resolveDispatch(wanted, config, {
     headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
@@ -461,7 +468,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (input.review) {
       const parent = requireTask(input.review, env);
       if (parent.status === 'closed' || parent.status === 'closing') throw new Error(`Task ${parent.id} is ${parent.status}; there is nothing left to review`);
-      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead || parent.handoff ? target : reviewHead(parent), ...(reviewSince ? { reviewSince } : {}) };
+      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead || parent.handoff ? target : reviewHead(parent), ...(reviewSince ? { reviewSince } : {}), ...(owed.length ? { asks: owed.map((o) => o.check.id) } : {}) };
       if ((parent.remote || parent.riskRouted) && !parent.prHead) throw new Error('Wait for the accepted PR ready line before review.');
       if ((parent.prHead || parent.handoff) && parent.repo) {
         // Independent reviewers can run checks concurrently without touching each other's files.
@@ -508,6 +515,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       ...(task.mode ? [`deliver: ${task.mode}${task.risk ? `, ${task.risk} risk` : ''} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
       ...(built ? [`builder: ${built.agent}${built.model ? ` ${built.model}` : ''}${familyOf(agent, config) !== familyOf(built.agent, config) ? ', another model family' : built.model && task.model && task.model !== built.model ? ', another model of the same family' : ', the same model family: this review is only as independent as its fresh session'}`] : []),
+      ...(owed.length ? [`checks:  ${owed.map((o) => o.check.id).join(', ')} (this review must answer each)`] : []),
       ...(machine ? [`machine: ${machine} (its tab opens there and runs mate's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
@@ -1071,6 +1079,8 @@ function reportPatch(status: Task['status'], summary: string): Partial<Task> {
 
 interface HookPayload {
   session_id?: string;
+  /** The prompt hook: the text that starts the turn. */
+  prompt?: string;
   last_assistant_message?: string;
   error?: string;
   error_type?: string;
@@ -1078,9 +1088,27 @@ interface HookPayload {
   stop_hook_active?: boolean;
 }
 
+/** Whether a prompt was typed into the tab by the user: not the brief, a follow-up, mate's doorbell, another session's message or a bare command. */
+function typedByUser(id: string, prompt: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  const said = prompt?.trim();
+  if (!said || /^(?:mate: |Follow-up from mate:|Read the file .+ and follow the instructions in it exactly\.$|<[a-z][\w-]*[\s>]|\/\S+$)/.test(said)) return false;
+  return !existsSync(promptFile(id, env)) || readFileSync(promptFile(id, env), 'utf8').trim() !== said;
+}
+
+const TELL = `${reportCommand()} note --key ${USER_CORRECTION} "<what is wrong>" when they say something in the work is wrong, or --key ${USER_NOTE} "<what they said>" for anything else. Unsure: ${USER_CORRECTION}. One plain sentence, without names, personal data or secrets.`;
+/** Added to the user's own prompt, so it costs no turn. */
+const TYPED_CONTEXT = `The user typed this into your tab, and mate did not see it. During this turn tell mate: ${TELL} Small talk needs no note. When you changed nothing and have nothing new to report, just answer them: no STATUS line and no message to mate.`;
+/** The summary of a turn an API error cut short: what comes after it is no chat, whatever the user typed. */
+const TURN_ERROR = 'The turn ended with an error';
+
 /**
  * A Claude Code hook in a crew member (`mate _hook prompt|stop`). Returns what to print: on a stop whose turn did not
  * report (no STATUS line, or no message to a Claude mate), the crew member is sent back once to do it.
+ *
+ * A turn the user started by typing into the tab of a crew member at rest is a chat, not a result: when it changed nothing and
+ * reported nothing new, the task goes back to what it rested at, with no wake and no question. mate cannot know what an unreported
+ * message was, so it goes by the work: the turn is sent back for it only when files or commits changed, which is what a correction
+ * leads to and talk does not. Unreported to the end, it is recorded as a correction in that case and as a plain note otherwise.
  */
 export async function applyHook(name: string, payload: HookPayload, id: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const live = (s: Task['status']) => s === 'running' || FINISHED.includes(s);
@@ -1091,13 +1119,27 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   const session = payload.session_id;
   if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !runsCodex(cur, env) ? null : { sessionId: session }), env);
   if (name === 'prompt') {
-    mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString() } : null), env);
-    return '';
+    const typed = typedByUser(id, payload.prompt, env);
+    const before = requireTask(id, env);
+    const mark = typed && !before.userTyped ? { line: readStatus(id, env).at(-1)?.line ?? 0, work: workState(before) } : undefined;
+    mutateTask(
+      id,
+      (cur) => {
+        if (!live(cur.status)) return null;
+        const rest = FINISHED.includes(cur.status) && !cur.summary?.startsWith(TURN_ERROR) ? { rest: { status: cur.status, updatedAt: cur.updatedAt } } : {};
+        // Several messages in one turn are judged together; one from mate among them makes it a turn that has to report.
+        const userTyped = mark ? { ...mark, ...rest } : cur.userTyped && !typed ? { ...cur.userTyped, rest: undefined } : cur.userTyped;
+        return { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString(), userTyped };
+      },
+      env,
+    );
+    return typed ? TYPED_CONTEXT : '';
   }
   if (name === 'stop-failure') {
     // The turn ended on an API error (rate limit, overload...): the session is idle, so mate must hear about it.
     const why = [payload.error, payload.error_type, payload.last_assistant_message].find((v) => typeof v === 'string' && v.trim());
-    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'blocked', summary: `The turn ended with an error${why ? `: ${lastLines(why, 1)}` : ''}. Send a follow-up to retry.`, seen: false } : null), env);
+    settleTyped(id, false, env);
+    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'blocked', summary: `${TURN_ERROR}${why ? `: ${lastLines(why, 1)}` : ''}. Send a follow-up to retry.`, seen: false } : null), env);
     return '';
   }
   if (name !== 'stop') throw new Error(`unknown hook "${name}"`);
@@ -1109,6 +1151,16 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   ingestStatus(id, env);
   const filed = eventsThisTurn(requireTask(id, env), env).filter((e) => e.state !== 'note' && e.state !== 'resolved').at(-1);
   const filedEnds = Boolean(filed && ((TERMINAL_VERBS as readonly string[]).includes(filed.state) || filed.state === 'paused'));
+  const now = requireTask(id, env);
+  const typed = now.userTyped;
+  const told = !typed || saidLines(id, env).some((e) => e.line > typed.line);
+  const changed = Boolean(typed?.work && workState(now) !== typed.work);
+  const rest = typed?.rest;
+  if (rest && !changed && live(now.status) && !latestEvent(readStatus(id, env).filter((e) => e.line > typed.line)) && (!report || report.status === rest.status)) {
+    settleTyped(id, false, env);
+    mutateTask(id, (cur) => (live(cur.status) ? { ...rest, exitCode: null, chat: cur.turnStartedAt } : null), env);
+    return '';
+  }
   mutateTask(
     id,
     (cur) => {
@@ -1116,8 +1168,9 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
       if (!payload.stop_hook_active) {
         // Only a Claude crew member can message a Claude lead; a Codex one reports through its status file alone.
         const messaged = !cur.mateAddress || runsCodex(cur, env) || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
-        if (!messaged || (!report && !filedEnds)) {
-          out = JSON.stringify({ decision: 'block', reason: reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress) });
+        const ended = messaged && (Boolean(report) || filedEnds);
+        if (!ended || (!told && changed)) {
+          out = JSON.stringify({ decision: 'block', reason: [told ? '' : `The user typed into this tab, and mate did not see it. Tell mate first: ${TELL}`, ended ? '' : reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress), told || !ended ? '' : 'Then end with your STATUS line again.'].filter(Boolean).join(' ') });
           return null;
         }
       }
@@ -1127,7 +1180,16 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
     },
     env,
   );
+  if (!out) settleTyped(id, changed, env);
   return out;
+}
+
+/** The turn is over: what the user typed in it is recorded even when the crew member did not pass it on. */
+function settleTyped(id: string, changed: boolean, env: NodeJS.ProcessEnv): void {
+  const typed = requireTask(id, env).userTyped;
+  if (!typed) return;
+  if (!saidLines(id, env).some((e) => e.line > typed.line)) appendStatus(id, formatStatusLine('note', UNSAID, { key: changed ? USER_CORRECTION : USER_NOTE }), env);
+  mutateTask(id, (cur) => ({ updatedAt: cur.updatedAt, userTyped: undefined }), env);
 }
 
 /** Give a finished crew member a follow-up. A Claude crew member resumes its session in a new tab; other agents run again with it. */
@@ -1160,6 +1222,8 @@ export function describeResults(tasks: Task[]): string {
   return tasks.map((t) => `${t.id}  ${t.status}  [${t.project}] ${t.title}\n    ${t.summary ?? ''}${t.pr ? `\n    pr: ${t.pr}` : ''}`).join('\n');
 }
 
+const resultsText = (tasks: Task[], env: NodeJS.ProcessEnv): string => [describeResults(tasks), readSaid(tasks.map((t) => t.id), env)].filter(Boolean).join('\n');
+
 /** Results nobody has seen yet (optionally only for some ids); marks them seen. */
 export function takeFresh(ids: string[], env: NodeJS.ProcessEnv): Task[] {
   return withLock(lockPath('inbox', env), () => {
@@ -1178,7 +1242,7 @@ export function inbox(env: NodeJS.ProcessEnv = process.env): string {
   drain(env); // mate runs inbox often: queued crew members also start here as memory frees up
   const fresh = takeFresh([], env);
   const notices = takeNotices(env);
-  const parts = [...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)];
+  const parts = [...(fresh.length ? [resultsText(fresh, env)] : []), ...notices.map(describeNotice)];
   return parts.length ? parts.join('\n') : 'Inbox empty.';
 }
 
@@ -1191,7 +1255,7 @@ export async function waitForMembers(ids: string[], timeoutMs: number, env: Node
     drain(env);
     const fresh = takeFresh(ids, env);
     const notices = ids.length ? [] : takeNotices(env);
-    if (fresh.length || notices.length) return `${[...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: mate status <id>' : ''}`;
+    if (fresh.length || notices.length) return `${[...(fresh.length ? [resultsText(fresh, env)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: mate status <id>' : ''}`;
     const open = listTasks(env).filter((t) => (t.status === 'queued' || isActive(t)) && (!ids.length || ids.includes(t.id)));
     if (!open.length && !(!ids.length && noticesPending(env))) return 'Nothing is running or queued, and nothing new has finished.';
     if (Date.now() >= deadline) return `No crew member finished within ${Math.round(timeoutMs / 60_000)} min. Run mate wait again.`;
@@ -1239,13 +1303,14 @@ export function stations(tasks: Task[]): Stations {
   };
 }
 
-export function stationText(s: Stations, all: Task[]): string {
+export function stationText(s: Stations, all: Task[], env?: NodeJS.ProcessEnv): string {
   const row = (t: Task, extra = '') => `  ${t.id}  [${t.project}${t.machine ? ` @${t.machine}` : ''}] ${t.title}  (${age(t.updatedAt)})${extra}`;
   const group = (name: string, tasks: Task[], line: (t: Task) => string): string[] => (tasks.length ? [`${name} (${tasks.length})`, ...tasks.map(line)] : []);
-  const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
+  const typed = (t: Task): string => (env && unreadSaid(t, env).length ? ' - the user typed into its tab (mate status shows it)' : '');
+  const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}${typed(t)}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
   return [
     ...group('queued', s.queued, (t) => row(t, t.after ? ` - waits for ${t.after}` : '')),
-    ...group('building', s.building, (t) => row(t)),
+    ...group('building', s.building, (t) => row(t, typed(t))),
     ...group('verifying', s.verifying, (t) => row(t)),
     ...group('in review', s.review, (t) => row(t, ` - reviewing ${t.reviewOf}, ${t.status}`)),
     ...group('closing', s.closing, (t) => row(t)),
@@ -1261,6 +1326,13 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   const events = readStatus(t.id, env);
   const said = describeStatus(events);
   if (said) lines.push(`said:    ${said}`);
+  const words = saidLines(t.id, env);
+  if (words.length) {
+    const fresh = unreadSaid(t, env).length;
+    lines.push(`the user typed into its tab${fresh ? ` (${fresh} you had not read)` : ''}:\n${describeSaid(t, words)}`);
+    // Only the lead's own look counts as read.
+    if (fresh && env[LEAD_MARKER] === '1' && env.MATE_TASK === undefined && !controlRefusal(env)) readSaid([t.id], env);
+  }
   const wait = declaredWait(events);
   if (wait?.until) lines.push(`waits until ${new Date(wait.until).toISOString()}`);
   const pending = t.remote ? [] : pendingMessages(t.id, env);
@@ -1271,6 +1343,11 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (t.handoff && t.deliveredFor !== t.handoff) lines.push(`handoff: ${t.handoff}${t.checks?.head !== t.handoff ? ' - not started yet' : t.checks.returned ? ' - its findings went back to the crew member' : ' - pipeline and reviews under way'}`);
   if (t.checks?.head === t.handoff && t.checks?.problem) lines.push(`problem: ${t.checks.problem}`);
   if (t.mode && accepted) lines.push(...reviewLines(t, accepted, env));
+  if (t.mode && accepted && !t.merge && t.status !== 'closed') {
+    const { owed, broken } = owedChecks(t, accepted, env);
+    const answered = (o: Owed): Task | undefined => reviewsOf(t, env).filter((r) => (r.role ?? 'reviewer') === o.role && r.answers?.[o.check.id]).at(-1);
+    lines.push(...owed.map((o) => `check:   ${o.check.id} - ${answered(o) ? `${answered(o)!.answers![o.check.id]!.pass ? 'pass' : 'FAIL'} (${answered(o)!.id})` : `${o.prove ? 'to be proven' : 'to be answered'} by the ${o.role} review`}: ${o.check.says}`), ...broken.map((b) => `check:   REMOVED by this build: ${b}`));
+  }
   const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
   if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})${t.merge.reviewed ? `; the review looked at ${t.merge.reviewed}` : ''}`);
@@ -1309,7 +1386,7 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   const config = loadConfig(env);
   const running = open.filter(isActive).length;
   const head = `Crew members: ${running} running, ${open.filter((t) => t.status === 'queued').length} queued. Free memory ${freeMemMb(env)} MB (a crew member starts while ${config.memberMb} MB for it still leaves ${config.reserveMb} MB).`;
-  return `${head}\n${stationText(stations(all), all)}`;
+  return `${head}\n${stationText(stations(all), all, env)}`;
 }
 
 const CLAUDE_MATE = `## Talking to crew members (you are Claude Code)

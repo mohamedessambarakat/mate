@@ -31,7 +31,7 @@ mate setup
 - `npm install -g .` links the `mate` command to this folder, so keep the folder where it is (`git pull` or `/updatemate` updates it). Installing straight from GitHub (`npm install -g github:...`) does not work: Node will not run TypeScript from inside `node_modules`.
 - `mate setup` asks a few questions, once: your first name (mate uses it now and then), your agent memory folder (where your preferences are saved), the lead's `agent:model:effort`, and the models of each crew category (see [Configuration](#configuration)). Enter keeps the value shown. `mate setup --yes` takes every default (add `--name`, `--memory-dir` and `--lead` to set those), and you can run it again any time to change your answers.
 - `mate install-skill` adds every supported agent CLI it finds to your config (`mate setup` does this too) and writes mate's commands. It prints every file it writes, never overwrites a file it did not write, and `mate install-skill --remove` takes them out again.
-- mate's commands are `/mate` (reloads mate's instructions), `/afk`, `/quiet`, `/catchup`, `/rundown`, `/remember` and `/updatemate`. They live in the mate home (`~/.mate/.claude/skills` and `~/.mate/.agents/skills`) and are written again at every lead start, so only mate sessions list them. `mate install-skill` and `mate setup` remove the copies an older version (or amigo) left in `~/.claude/skills`, when mate uses the default home `~/.mate`.
+- mate's commands are `/mate` (reloads mate's instructions), `/afk`, `/quiet`, `/catchup`, `/rundown`, `/remember`, `/check` and `/updatemate`. They live in the mate home (`~/.mate/.claude/skills` and `~/.mate/.agents/skills`) and are written again at every lead start, so only mate sessions list them. `mate install-skill` and `mate setup` remove the copies an older version (or amigo) left in `~/.claude/skills`, when mate uses the default home `~/.mate`.
 - Everything mate stores lives in `~/.mate/` (`MATE_HOME` puts it elsewhere): `config/` (local choices), `data/` (durable records: the project registry, `learnings.md`, the backlog, briefs and survey reports), `state/` (runtime records, status events, the wake queue, the worktree pool) and `projects/` (mate's own clones).
 - mate finds `gh`, `treehouse`, `tasks-axi` and `no-mistakes` on `PATH`. `MATE_GH`, `MATE_TREEHOUSE`, `MATE_TASKS_AXI` and `MATE_NO_MISTAKES` point it at another program instead (a path or a command name; the tests use them for fakes, and `MATE_TASKS_AXI` or `MATE_NO_MISTAKES` may also be a `.js`/`.mjs` script that Node runs).
 
@@ -76,6 +76,7 @@ mate picks the project, writes the instructions (your own words under `## Intent
 - `/catchup` recaps what happened since your last message and walks you through open decisions one at a time.
 - `/rundown` gives a fresh four-part snapshot: Your call, Landed, Underway, Next up (`/rundown file` also saves it).
 - `/remember` saves your preferences into your own memory folder and mate's fleet notes into `data/learnings.md`, files unfiled open work, and keeps that memory small.
+- `/check <what was wrong>` saves a correction as a check that later builds must pass (see [Corrections become checks](#corrections-become-checks)).
 - `/afk [instructions]` tells mate you are away: it records your words verbatim, acts on them under its standing authority, and holds anything that needs you for your return. Your next ordinary message is the return, with a brief of what happened.
 - `/quiet` keeps you in the session with fewer routine updates; `/quiet off` ends it.
 - `/updatemate` fast-forwards mate's own folder from origin and picks up the new instructions.
@@ -147,11 +148,34 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **When a review still counts.** A passed review and its evidence count for a newer commit only while the build's own change is identical: the same files, modes and exact contents before and after, measured from the branch it lands on, with no other content in its history. A clean rebase keeps that. Anything else, including a file the main branch changed too, a resolved conflict or a pipeline fix, needs a review of what differs, or a full one for high-risk work (its `--risk`, its verification, or files on the risky list). When git cannot answer, the review does not count. `mate status <id>` and `mate merge` name the commit that was really reviewed.
 
-### Corrections and affected tests
+### Corrections become checks
+
+Correct mate the way you would anyone: "this total is wrong". From the first time, mate also turns the correction into a check, so later work cannot repeat it. Type `/check <what was wrong>` to be sure it is saved. mate answers in one line, and "just this once" or "drop that check" removes it at once:
+
+> I added a check: "Cart totals are rounded to whole cents" (an automated test), for changes in src/cart/. Say "just this once" to drop it.
+
+mate picks the strongest kind that can catch the mistake:
+
+| You say | It becomes | Where it lives | What later builds in that area pay |
+| --- | --- | --- | --- |
+| "This total is wrong" | An automated test | The project, in the pull request that fixes it | Nothing extra: your suite or CI runs it |
+| "Never call the API from a component" | A lint rule, only where the project already lints | The project, in the same way | Nothing extra |
+| "This button should stay visible on mobile" | A browser check: steps for the enduser review | mate's home on this machine | An enduser review |
+| "This wording feels cold" | A question the code review must answer | mate's home on this machine | One more answer in the review |
+
+- **What counts as a correction** is mate's judgment, not a keyword: a new wish, a changed mind or a question is none. What you type straight into a crew member's tab reaches mate too: the crew member passes it on in one sentence and says whether something was wrong (when unsure, it says so). A correction wakes mate, once for several in a row. Everything else is only recorded, so chatting with a crew member costs mate nothing: mate reads it the next time it looks at the task, and at the latest when the build reports done. Before that a no-mistakes build does not start its pipeline and reviews, and `mate merge` stops once to show it, since new work you asked for there changes what the reviews check. If the crew member passes nothing on, mate goes by the work: a turn that changed files or commits is sent back once to say it, any other just ends and leaves a line with where to read it. Agents other than Claude Code and Codex are only asked to report. A preference about no project in particular ("shorter messages") goes to your memory through `/remember`.
+- **Proof.** A test, lint rule or browser check must fail on the version you corrected and pass on the fix. The builder runs both, the independent reviewer repeats both and names both commits, and code compares them with the commit you corrected, the reviewed commit and the files the build changed. Until then that build cannot merge, and the check holds for nobody else. When the wrong work had merged already, the build that fixes it makes the check, so none is recorded that nobody makes real.
+- **Where it holds.** For builds that change a file or folder it covers; the list and the line you get name them. Other builds skip it. When files move, the check follows the rename. A path that is really gone is reported at the next merge and in the list, never skipped in silence.
+- **A test or rule already in the project** counts as passed through the suite or CI. The gate looks at the build instead: deleting it, renaming it away or switching it off is refused. A build that changes its file, the test or lint setup, or adds comments that switch lint rules off, needs the reviewer's word that the check is as strict as before. So does a build that started before the check existed, and any build in its area when the project has no CI (`local-only`, or `direct-PR` with `--no-ci`).
+- **A review that is normally skipped** (documentation, or work with nothing user-facing) still runs when a question or browser check applies. A review of only a difference answers them again, and one that carries over a clean rebase counts for them too. A check added while a build's reviews are already running holds from the next build on, and `mate merge` says so; one about that very build always holds for it.
+
+`mate checks <project>` lists them with what they cover, their proof, how often they were asked and when they last failed. It names the ones with no failure in 60 days, so you can drop what no longer earns its time. A correction that reads like an existing check is not added twice: mate widens and strengthens that one (`--same-as`). Only you and mate change checks, never a crew member. The records hold one plain sentence, never your message, names or secrets, and stay in `~/.mate/data/checks.json`.
+
+Not covered: code cannot tell whether a changed test became weaker, which is why the reviewer is asked. A helper that a test imports is not watched, and neither is a test that something outside mate takes off the default branch, until you look at the list.
+
+### Affected tests
 
 Every new build needs a unique, nonempty checkbox per outcome under `## mate spec`. Issue-only builds get a default reproduction check. Examples in code fences do not count.
-
-For a recurring failure, reuse a short technical identifier. Start a steering message with `[correction:cart-total]` or a review with `FAIL - [correction:cart-total]`. Mate counts distinct builds per project, including closed tasks. When a second build has the same tag, add or strengthen a test and include a passing `Regression: cart-total` criterion. The evidence field must be the exact added or modified test path. Describe the before and after behavior in the observation. Have the reviewer reproduce both outcomes. Use standard test filenames such as cart.test.js, cart.spec.ts, test_cart.py or cart_test.go.
 
 For projects using Node's built-in test runner, opt into automatic selection in docs/FEATURE-MAP.md with this table. Include route and navigation columns if useful.
 
@@ -162,7 +186,7 @@ For projects using Node's built-in test runner, opt into automatic selection in 
 
 Use comma-separated repository paths, trailing slashes for directories and exact feature names. Crew `mate report done` runs tracked Node test files for changed features and their immediate neighbors in either direction. It runs Node directly inside the build worktree with crew permissions. Map entries cannot contain commands or globs. Projects using other runners should keep the existing human-readable map without these four headers.
 
-For each selected test include a passing `Affected: test/cart.test.js` criterion with the observed result. Landing checks the committed map and accepted revision, including when a pipeline changes the head. The lead never runs scripts from the map. Reviewers must independently check evidence, especially for remote or rebased work. Run `node --test test/features.test.ts test/corrections.test.ts test/evidence.test.ts test/delivery.test.ts` for focused verification.
+For each selected test include a passing `Affected: test/cart.test.js` criterion with the observed result. Landing checks the committed map and accepted revision, including when a pipeline changes the head. The lead never runs scripts from the map. Reviewers must independently check evidence, especially for remote or rebased work. Run `node --test test/features.test.ts "test/checks*.test.ts" test/evidence.test.ts test/delivery.test.ts` for focused verification.
 
 **Verification before landing**
 
@@ -174,13 +198,13 @@ After the build reports ready, the lead pipes a sanitized JSON report to `mate v
 
 In the mate spec, write each outcome as a Markdown checkbox. For older briefs, check completeness manually. Approval always requires `--expected-head <sha>` and does not waive evidence or independent review. Run `node --test test/evidence.test.ts "test/safety*.test.ts"` to exercise these checks.
 
-**Project health.** Run `mate health <project>` from the lead session to see local task history, evidence on landed revisions, failed reviews, and any mapped coverage and latency changes reported in the latest completed release survey. Counts reflect records on this machine. Record a correction with `mate health shop correction cart-rounding` or a regression found after delivery with `mate health shop escaped cart-rounding`. Use one stable technical slug per failure pattern. After a regression check fails on the original case and passes on the fix, record `mate health shop protect cart-rounding cart-totals-test`. Another occurrence reopens the gap.
+**Project health.** Run `mate health <project>` from the lead session to see local task history, evidence on landed revisions, failed reviews, and any mapped coverage and latency changes reported in the latest completed release survey. Counts reflect records on this machine. A correction of work that had already merged counts as an escaped regression. (Corrections recorded the older way, with tags and `correction`, `protect` or `escaped`, are taken over once: what was still open shows in `mate checks` as waiting for a build.)
 
 Some of it mate works out by itself, from the task records and the clone's git history:
 
 - **Reverts:** a merged build counts as reverted when the default branch has a commit that says so (`This reverts commit <sha>` or `Reverts owner/repo#7`). Record one worded differently with `mate health shop revert <merged-task-id>`.
 - **Where a bug came in:** for the latest merged `fix/` builds, the earlier build that wrote more than half of the lines the fix changed. It is the likely origin, not proof. A fix that only adds lines, or that merged before mate recorded where merges started, names none.
-- **Possible repeats:** two builds sent back with words that describe the same problem, without a tag. `mate send` says so at once. It is a guess and changes nothing until you confirm it: `mate health shop tag <slug> <task-id>...` tags those builds, and then the regression rule under Corrections and affected tests applies.
+- **Possible repeats:** two builds sent back with words that describe the same problem, without a check. `mate send` says so at once. It is a guess and changes nothing until you confirm it, which makes it a [check](#corrections-become-checks) for both builds.
 - **Hours:** time from start to the last report, split into building and checking, waiting included. Tokens and cost are not measured.
 
 Preview a local release survey with `mate health shop release --dry-run`. Remove the flag to start an end-user survey. Check its revision and evidence before acting. With a configured backlog, `mate health shop repair <survey-id> <finding-slug>` queues one build per confirmed finding, or per slowdown over the limit, per survey. A slowdown counts from 20% and at least 50 ms; `mate add <source> --slowdown-limit <percent>` sets another limit for the project. It does not deploy or start a repair. Treat the report as evidence only and reproduce the defect before fixing it.
@@ -262,7 +286,14 @@ mate: your right hand. Runs the crew.
                                                     --approved-round: the user said yes to another review after two failed rounds;
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
-  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
+  mate checks [<project>] [--all]                  what your corrections became: the checks later builds of a project must pass (/check adds one)
+  mate checks <project> add --kind test|lint|browser|question --says <one sentence> --covers <file or folder>... [--build <id>] [--how <text>]
+            [--from <id>]... [--same-as <check> | --different]
+                                                    record one. --build is the open build that proves it: a test, lint rule or browser check must
+                                                    fail on the version you corrected and pass on the fix (--from: where it was wrong, when that is
+                                                    another build; --same-as strengthens or widens a check; --different: it only reads like another)
+  mate checks <project> drop <check> [--once]      remove one at once, on your word (--once: you said just this once); the record stays
+  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate timing <id>                                 local task milestones and elapsed time
   mate timing start [--routine] [--defer-brief]    record request and briefing start, print token for spawn --request

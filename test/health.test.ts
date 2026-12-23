@@ -6,23 +6,19 @@ import { taskDataDir } from '../src/paths.ts';
 import { saveTask } from '../src/tasks.ts';
 import { startBacklog, cleanup, cli, makeHome, makeRepo } from './helpers.ts';
 
-it('tracks recurring failures, reopens failed protections and previews release checks safely', () => {
+it('reports the checks, queues repairs and previews release checks safely', () => {
   const {dir, env} = makeHome();
   try {
     const repo = makeRepo(join(dir, 'shop'));
     const add = cli(env, ['add', repo]);
     assert.equal(add.code, 0, add.err);
-    const crew = cli({...env, MATE_TASK: 'crew'}, ['health', 'shop', 'correction', 'cart']);
+    const crew = cli({...env, MATE_TASK: 'crew'}, ['health', 'shop']);
     assert.notEqual(crew.code, 0);
     assert.match(crew.err, /only mate can health/);
     const run = (...args: string[]) => cli(env, ['health', 'shop', ...args]);
-    assert.match(run('correction', 'cart').out, /cart x1 pending/);
-    assert.match(run('protect', 'cart', 'cart-test').out, /cart x1 cart-test/);
-    assert.match(run('escaped', 'cart').out, /cart x2 pending/);
-    assert.match(run().out, /Escaped regressions 1/);
+    assert.match(run().out, /Escaped regressions 0\n[\s\S]*Checks from corrections: 0 active, 0 waiting, 0 removed: mate checks shop/);
     assert.notEqual(run('repair', 'bogus', 'cart').code, 0);
     assert.notEqual(run('revert', 'bogus').code, 0);
-    assert.notEqual(run('correction', '../bad').code, 0);
     startBacklog(env);
     const id = 'survey-abc';
     saveTask({ id, cwd: repo, title: 'Release verification', project: 'shop', role: 'enduser', agent: 'fake',

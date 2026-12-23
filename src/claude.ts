@@ -122,7 +122,7 @@ export function claudeMemberNotes(id: string, mateAddress: string | undefined): 
     `## Your session\n\nYou are the Claude Code session \`${memberName(id)}\`, open in a terminal tab the user can see and type in. Your session stays open after each turn: mate or the user may send you more.`,
   ];
   if (mateAddress) {
-    lines.push(`When a turn ends (done, blocked or a question), first message mate, the session that started you: ${send(mateAddress)}, just carry on. Then end with your STATUS line.`);
+    lines.push(`When a turn ends (done, blocked or a question), first message mate, the session that started you: ${send(mateAddress)}, just carry on. Then end with your STATUS line. A turn that only answered the user, with nothing changed and nothing new to report, needs neither.`);
   }
   return lines.join('\n\n');
 }

@@ -8,7 +8,7 @@ import { codeRoot, configPath, home } from './paths.ts';
 import { TEMPLATES } from './templates.ts';
 
 /**
- * mate's commands (/afk, /quiet, /catchup, /rundown, /remember, /updatemate, and /mate, which reloads the instructions) live in the
+ * mate's commands (/afk, /quiet, /catchup, /rundown, /remember, /check, /updatemate, and /mate, which reloads the instructions) live in the
  * mate home, where the lead session runs: Claude Code reads <home>/.claude/skills and Codex <home>/.agents/skills only for a session
  * in that folder, so no other session lists them. The lead start writes them fresh each time; nothing goes into ~/.claude.
  */
@@ -18,7 +18,7 @@ export const MARKER = 'installed by mate';
 const MARKERS = [MARKER, 'installed by amigo'];
 
 export const userSkillsDir = (root: string = codeRoot): string => join(root, 'skills', 'user');
-export const USER_SKILLS: readonly string[] = ['catchup', 'rundown', 'remember', 'updatemate', 'afk', 'quiet'];
+export const USER_SKILLS: readonly string[] = ['catchup', 'rundown', 'remember', 'updatemate', 'afk', 'quiet', 'check'];
 /** Every name mate's commands had in ~/.claude/skills before they moved to the home, including amigo's. */
 const OLD_GLOBAL = ['mate', 'amigo', 'updateamigo', ...USER_SKILLS];
 

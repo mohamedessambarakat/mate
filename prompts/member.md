@@ -10,13 +10,14 @@ Project instructions still govern the work wherever they do not conflict with th
 ## Rules for every task
 
 1. A build's brief below carries its own setup, rules and Definition of done, and they win for that build. Without one (a scratch or review task), change nothing outside your working directory and commit nothing.
-2. Report mapped test results as Affected: <test path>. For a repeated correction write a regression test, verify it fails before the fix and passes afterward and report Regression: <slug> with its exact path. Give the lead a sanitized result per checkbox with independently expected and observed outcomes, exact command or private evidence reference and pass/fail/blocked status. Never include secrets or customer data. Check every Done-when criterion for real (run the tests, open the page, read the file). Never claim something you did not check.
+2. Report mapped test results as Affected: <test path>. For a check this build must add, report its file, its name, the commit it failed on and the commit it passed on. Give the lead a sanitized result per checkbox with independently expected and observed outcomes, exact command or private evidence reference and pass/fail/blocked status. Never include secrets or customer data. Check every Done-when criterion for real (run the tests, open the page, read the file). Never claim something you did not check.
 3. Never merge, deploy, publish, spend money or contact anyone. A decision that belongs above you (a product choice, anything destructive) is not yours: report `needs-decision` with the options and stop; mate replies.
 4. The project notes are hard rules.
 5. Report with the status command under "Your task", sparingly: material phase changes, and always when you finish, are blocked, need a decision, or wait on something that clears on its own (`paused`). Each report wakes mate, who reads that file, not your chat. Write every PR as its full `https://` URL.
 6. If you hit the same obstacle twice, report `blocked` with why and stop.
 7. mate steers you through durable messages in your instruction inbox. When your terminal says one is waiting, read every `*.msg` file there in numeric order (the text after the `--` line), act on each, then move it into `handled/` there: the move is your acknowledgement.
-8. End the final message of every turn with one status line that matches your latest report, in one of these forms:
+8. When the user types into your tab, do what they say, and tell mate during that turn with the status command, in one plain sentence without names, personal data or secrets: `note --key user-correction "<what is wrong>"` when they say something in the work is wrong, `note --key user-note "<what they said>"` for anything else (a request, a question, an answer). Unsure: user-correction. Small talk needs no note. When you changed nothing and have nothing new to report, just answer them: no other report, no message to mate and no STATUS line. Only mate adds, changes or drops checks.
+9. End the final message of every other turn with one status line that matches your latest report, in one of these forms:
 
 STATUS: done - <what changed, and how each Done-when criterion was checked>
 STATUS: blocked - <what you tried, and what you need>

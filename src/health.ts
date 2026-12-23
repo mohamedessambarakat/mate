@@ -1,4 +1,4 @@
-import { occurrences } from './corrections.ts';
+import { loadChecks, orphans } from './checks.ts';
 import { latencies, possibleRepeats, readHistory, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -9,10 +9,10 @@ import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
 import { spawnMember } from './squad.ts';
 import { reportPath } from './survey.ts';
-import { listTasks, mutateTask, type Task } from './tasks.ts';
+import { listTasks, type Task } from './tasks.ts';
 
 interface Health {
-  corrections: { slug: string; count: number; check?: string }[];
+  /** Regressions found after delivery before checks recorded that themselves (Check.escaped). */
   escaped: number;
   reverts: string[];
 }
@@ -52,18 +52,18 @@ function summary(project: Project, tasks: Task[], records: Health, releases: Tas
   const spent = timeSpent(tasks, env);
   const landed = tasks.filter(t => t.merge);
   const verified = landed.filter(t => t.verification && t.verification.head === t.merge?.head && t.verification.criteria.length && t.verification.criteria.every(c => c.status === 'pass'));
-  const repeated = [...occurrences(tasks)].filter(([,ids]) => ids.size > 1);
+  const checks = loadChecks(project.name, env);
+  const count = (state: string) => checks.filter(c => c.state === state).length;
+  const alone = orphans(checks, env).length;
   const lines = [
     'Local task history',
     'Merged ' + landed.length + ', with passing evidence ' + verified.length,
     'Reverts ' + reverts.length + (landed.length ? ' (' + (100 * reverts.length / landed.length).toFixed(1) + '%)' : '') + (reverts.length ? ': ' + reverts.join(', ') : ''),
     ...git.lines,
-    'Escaped regressions ' + records.escaped,
+    'Escaped regressions ' + (records.escaped + checks.filter(c => c.escaped).length),
     'Reviews ' + tasks.filter(t => t.reviewOf).length + ', failed ' + tasks.filter(t => t.reviewOf && t.reviewVerdict === 'fail').length,
-    ...repeated.map(([key,ids]) => 'Across builds ' + key + ' x' + ids.size),
-    'Repeated corrections ' + new Set([...repeated.map(([key]) => key), ...records.corrections.filter(c => c.count > 1).map(c => c.slug)]).size,
-    ...records.corrections.map(c => c.slug + ' x' + c.count + ' ' + (c.check ?? 'pending')),
-    ...possibleRepeats(tasks, env).map(r => `Possible repeat in ${r.builds.join(' and ')} (shared: ${r.shared.join(', ')}). If it is one: mate health ${project.name} tag ${r.tag ?? '<slug>'} ${r.builds.join(' ')}`),
+    `Checks from corrections: ${count('active')} active, ${count('waiting')} waiting${alone ? ` (${alone} with no build making it)` : ''}, ${count('removed')} removed: mate checks ${project.name}`,
+    ...possibleRepeats(tasks, env, checks.map(c => c.from)).map(r => `Possible repeat in ${r.builds.join(' and ')} (shared: ${r.shared.join(', ')}). If it is one, make it a check: mate checks ${project.name} add ${r.builds.map(b => `--from ${b}`).join(' ')} ...`),
     ...(spent.building + spent.checking > 0 ? [`Hours to the last report, waiting included: building ${spent.building.toFixed(1)}, checking ${spent.checking.toFixed(1)} (${(100 * spent.checking / (spent.building + spent.checking)).toFixed(0)}%)`] : []),
   ];
   const latest = releases.sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
@@ -128,7 +128,7 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
     const plan = spawnMember({ project, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, { dryRun: key === '--dry-run' }, env).text;
     return key ? plan + '\n' + releaseBrief : plan;
   }
-  let tasks = listTasks(env).filter(t => t.project === project);
+  const tasks = listTasks(env).filter(t => t.project === project);
   const releases = tasks.filter(t => isRelease(t) && ['done','closed'].includes(t.status));
   const path = join(stateDir(env), 'health', project + '.json');
   // The report itself, which reads git, comes after the lock: a merge waiting to look at release checks must not wait for it.
@@ -145,29 +145,12 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
       addItem({id, repo: project, kind: 'build', title: 'Reproduce and fix ' + finding + ' from release survey ' + survey.id + ' with a regression test and fresh review'}, env);
       return 'Queued ' + id;
     }
-    const data = readJson<Health>(path, {corrections: [], escaped: 0, reverts: []});
+    const data = readJson<Health>(path, {escaped: 0, reverts: []});
     if (action === 'revert' && args.length === 3 && key) {
       if (!tasks.some(t => t.id === key && t.merge)) throw new Error('Expected a merged task from this project.');
       if (!data.reverts.includes(key)) data.reverts.push(key);
-    } else if ((action === 'escaped' || action === 'correction') && args.length === 3) {
-      const id = slug(key);
-      const entry = data.corrections.find(c => c.slug === id);
-      if (entry) {
-        entry.count++;
-        delete entry.check;
-      } else data.corrections.push({slug: id, count: 1});
-      if (action === 'escaped') data.escaped++;
-    } else if (action === 'tag' && args.length >= 4) {
-      const tag = slug(key);
-      const ids = args.slice(3);
-      const unknown = ids.filter(id => !tasks.some(t => t.id === id && t.mode));
-      if (unknown.length) throw new Error('Expected builds of this project: ' + unknown.join(', '));
-      for (const id of ids) mutateTask(id, t => ({ corrections: [...new Set([...(t.corrections ?? []), tag])] }), env);
-      tasks = listTasks(env).filter(t => t.project === project);
-    } else if (action === 'protect' && args.length === 4) {
-      const entry = data.corrections.find(c => c.slug === key);
-      if (!entry) throw new Error('Unknown correction');
-      entry.check = slug(value);
+    } else if (['correction', 'escaped', 'tag', 'protect'].includes(action ?? '')) {
+      throw new Error(`A correction is a check now: mate checks ${project} add (see mate help).`);
     } else if (args.length !== 1) throw new Error('Invalid health command. See mate help.');
     if (action) writeJsonAtomic(path, data);
     return data;

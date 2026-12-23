@@ -15,7 +15,7 @@ import type { Task } from './tasks.ts';
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Real objects only: a replace ref must not stand in for a commit. */
-const git = (repo: string, args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args]);
+export const git = (repo: string, args: string[]) => run('git', ['--no-replace-objects', '-C', repo, ...args]);
 
 /** Where the build's own change starts: its one merge base with `tip`, or null when git cannot tell. */
 function ownBase(repo: string, head: string, tip: string): string | null {
@@ -44,7 +44,7 @@ function ownChange(repo: string, head: string, tip: string): OwnChange | null {
 }
 
 /** The commit the build's landing branch is at, as this clone knows it. */
-function landingTip(t: Task): string | null {
+export function landingTip(t: Pick<Task, 'repo' | 'mode'>): string | null {
   const ref = t.repo && landingRef(t.repo, t.mode);
   const sha = ref ? git(t.repo as string, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).stdout.trim() : '';
   return COMMIT.test(sha) ? sha : null;
@@ -69,10 +69,9 @@ export function changeComparer(t: Task, tip?: string): (reviewed: string, head: 
   };
 }
 
-/** The files a build changes at `head` and those its commits touch, or null when git cannot tell. */
-export function ownPaths(t: Task, head: string): { paths: string[]; history: string[] } | null {
-  const tip = landingTip(t);
-  const base = tip && ownBase(t.repo as string, head, tip);
+/** The files a build changes at `head`, those its commits touch and the commit its change starts from, or null when git cannot tell. */
+export function ownPaths(t: Task, head: string, tip: string | null = landingTip(t)): { paths: string[]; history: string[]; base: string } | null {
+  const base = tip && t.repo && ownBase(t.repo, head, tip);
   if (!base) return null;
   const names = (args: string[]): string[] | null => {
     const r = git(t.repo as string, [...args, '--no-renames', '--ignore-submodules=none', '--name-only', '-z']);
@@ -80,7 +79,7 @@ export function ownPaths(t: Task, head: string): { paths: string[]; history: str
   };
   const paths = names(['diff-tree', '-r', base, head]);
   const history = names(['log', '--diff-merges=separate', '--format=', `${base}..${head}`]);
-  return paths && history && { paths, history };
+  return paths && history && { paths, history, base };
 }
 
 /** How to look at what changed from `since` to `head`, as a command for a reviewer; a rebase in between compares the two changes instead. */

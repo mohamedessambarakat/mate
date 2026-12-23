@@ -44,8 +44,8 @@ export function timingText(id: string, env: NodeJS.ProcessEnv): string {
   add('Validation request recorded', timing?.validation);
   if (timing?.corrections) {
     const { count, first, latest } = timing.corrections;
-    add(count === 1 ? 'Tagged correction sent' : 'First tagged correction sent', first);
-    if (count > 1) add(`Latest tagged correction sent (${count} total)`, latest);
+    add(count === 1 ? 'Correction recorded' : 'First correction recorded', first);
+    if (count > 1) add(`Latest correction recorded (${count} total)`, latest);
   }
   add('PR recorded', timing?.pr);
   if (timing?.firstDone !== timing?.done) add('First done accepted', timing?.firstDone);

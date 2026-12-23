@@ -58,8 +58,11 @@ export function returnMessage(head: string, findings: readonly { id: string; tex
 ${findings.map((f) => `- ${f.id}: ${f.text}`).join('\n')}`;
 }
 
+/** How the message starts that hands a build one of the user's corrections as a check (checks.ts). */
+export const CHECK_OPENING = 'The user corrected something, and it becomes the check ';
+
 /** Messages mate writes itself: they carry no new correction (a failed review's findings are read from the review). */
-export const isRoutineMessage = (text: string): boolean => text.trim() === VALIDATE_MESSAGE || text.includes(RETURN_OPENING);
+export const isRoutineMessage = (text: string): boolean => text.trim() === VALIDATE_MESSAGE || text.includes(RETURN_OPENING) || text.startsWith(CHECK_OPENING);
 
 export interface BriefInput {
   title?: string;
