@@ -172,6 +172,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...(mergeDeploys === undefined ? {} : { mergeDeploys }),
     ...((opts.releaseCheck ?? old?.releaseCheck) ? { releaseCheck: opts.releaseCheck ?? old?.releaseCheck } : {}),
     ...((opts.slowdownLimit ?? old?.slowdownLimit) ? { slowdownLimit: opts.slowdownLimit ?? old?.slowdownLimit } : {}),
+    ...(old?.testSetup ? { testSetup: old.testSetup } : {}),
   };
   try {
     const bad = project.live ? liveProblem(dest, project.live, env) : null;

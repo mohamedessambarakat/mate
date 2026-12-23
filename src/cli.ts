@@ -45,6 +45,7 @@ import { migrateHome } from './migrate.ts';
 import { queueMessage } from './codex.ts';
 import { runSetup } from './setup.ts';
 import { modelsText, undoModels, updateModels } from './models.ts';
+import { removeTestSetup, testSetupCommand, updateTestSetup } from './testsetup.ts';
 
 export const HELP = `mate: your right hand. Runs the crew.
 
@@ -72,6 +73,10 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
   mate sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   mate note <project> <text>                       add a line to a project's notes (every later crew member gets it)
+  mate test-setup <project> [--note <text>] [--off | --on]
+                                                    how the no-mistakes pipeline installs, starts and tests a project: show it, add your own lines
+                                                    (--note "" clears them), or turn it off or on. mate reads it from the project's files and
+                                                    saves it in this machine's no-mistakes config, never in the project
   mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--request <token>] [--dry-run]
             [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
@@ -147,7 +152,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'test-setup', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -224,7 +229,7 @@ const NEEDS_CONFIG = new Set(['health', 'spawn', 'send', 'control', 'verify', 'm
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only mate may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['health', 'setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+const MANAGING = new Set(['health', 'setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'test-setup', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief', 'setup']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -471,6 +476,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (p.watch?.length) out(`watch (briefing): ${p.watch.join(' | ')}`);
       if (p.releaseCheck) out(`release check: a release survey starts after every ${p.releaseCheck} merges (a crew member, so it uses your plan)`);
       if (p.slowdownLimit) out(`slowdown limit: ${p.slowdownLimit}%`);
+      for (const line of updateTestSetup(p, env, true)) out(line);
+      return 0;
+    }
+
+    case 'test-setup': {
+      const { values, positionals } = parse(rest, { note: { type: 'string' }, off: { type: 'boolean' }, on: { type: 'boolean' } });
+      if (positionals.length !== 1) throw new Error('test-setup needs one project: mate test-setup <project> [--note <text>] [--off | --on]');
+      if (values.off && values.on) throw new Error('--off and --on contradict each other');
+      for (const line of testSetupCommand(positionals[0]!, { note: values.note as string | undefined, off: values.off ? true : values.on ? false : undefined }, env)) out(line || '\n');
       return 0;
     }
 
@@ -490,6 +504,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const { project: p, clone } = removeProject(positionals[0], { deleteClone: Boolean(values['delete-clone']), force: Boolean(values.force) }, env);
       out(`Removed ${p.name} from the registry.`);
       out(clone === 'deleted' ? `Deleted its clone ${p.path}.` : clone === 'missing' ? `Its clone ${p.path} was already gone.` : `Its clone is still on disk at ${p.path} (delete the folder yourself if you no longer need it).`);
+      for (const line of removeTestSetup(p, env)) out(line);
       return 0;
     }
 

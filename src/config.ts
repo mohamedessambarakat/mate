@@ -117,6 +117,8 @@ export interface Project {
   releaseCheck?: number;
   /** A release survey's slowdown counts from this many percent (default SLOWDOWN_LIMIT in insights.ts). */
   slowdownLimit?: number;
+  /** What the user chose for the test setup mate gives the no-mistakes pipeline (testsetup.ts): off, and lines of their own. */
+  testSetup?: { off?: boolean; note?: string };
 }
 
 const STARTER_CONFIG: Config = { ENABLE_NOTIFICATIONS: false, ntfyTopic: '', userName: '', memoryDir: '', agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
@@ -314,6 +316,8 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     for (const key of ['releaseCheck', 'slowdownLimit'] as const) {
       if (p[key] !== undefined && !(Number.isInteger(p[key]) && (p[key] as number) > 0)) throw bad(`"${key}" must be a whole number above 0`);
     }
+    const setup = p.testSetup as { off?: unknown; note?: unknown } | null | undefined;
+    if (setup !== undefined && (!setup || typeof setup !== 'object' || (setup.off !== undefined && typeof setup.off !== 'boolean') || (setup.note !== undefined && typeof setup.note !== 'string'))) throw bad('"testSetup" must look like {"off": true, "note": "text"}');
     return {
       name: p.name,
       source: p.source,
@@ -334,6 +338,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       ...(p.mergeDeploys === undefined ? {} : { mergeDeploys: p.mergeDeploys }),
       ...(p.releaseCheck ? { releaseCheck: p.releaseCheck } : {}),
       ...(p.slowdownLimit ? { slowdownLimit: p.slowdownLimit } : {}),
+      ...(p.testSetup?.off || p.testSetup?.note ? { testSetup: { ...(p.testSetup.off ? { off: true } : {}), ...(p.testSetup.note ? { note: p.testSetup.note } : {}) } } : {}),
     };
   });
 }
