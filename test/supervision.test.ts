@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, it, mock } from 'node:test';
 import { sessionDigest } from '../src/digest.ts';
+import { UNSAID, USER_NOTE } from '../src/said.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
 import { mateHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
 import { beat, claimTaskDir, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts';
@@ -359,13 +360,39 @@ describe('watcher classification', () => {
       }
     });
 
+    it(`counts hookless ${agent} notes and resolutions as startup proof only when the crew member reports them`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const note = await launch('Crew note');
+        const resolved = await launch('Crew resolution');
+        const waiting = await launch('Mate entries only');
+        for (const task of [note, resolved, waiting]) {
+          mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        }
+        const send = cli(env, ['send', waiting.id, '--resolve-key', 'answer', 'Continue when ready']);
+        assert.equal(send.code, 0, send.err);
+        appendStatus(waiting.id, formatStatusLine('note', 'merged by mate (user): merge at 0123456789ab'), env);
+        appendStatus(waiting.id, formatStatusLine('note', UNSAID, { key: USER_NOTE }), env);
+        const noteResult = cli({ ...env, MATE_TASK: note.id }, ['report', 'note', 'Inspected the brief']);
+        assert.equal(noteResult.code, 0, noteResult.err);
+        const resolvedResult = cli({ ...env, MATE_TASK: resolved.id }, ['report', 'resolved', '--key', 'answer', 'answered by mate: Continue when ready']);
+        assert.equal(resolvedResult.code, 0, resolvedResult.err);
+        assert.match(status(note.id), /  running  /);
+        assert.match(status(resolved.id), /  running  /);
+        assert.match(status(waiting.id), /  stuck at startup  /);
+        assert.deepEqual(scan(env).map(({ key }) => key), [`task:${waiting.id}`]);
+      } finally {
+        close();
+      }
+    });
+
     it(`checks a relaunched ${agent} from its new startup and still checks later stalls`, async () => {
       const { env, launch, launched, startTurn, status, close } = startupHome();
       try {
         const task = await launch('Relaunch');
         startTurn(task.id);
         mutateTask(task.id, () => ({ turnStartedAt: new Date(Date.now() - 600_000).toISOString() }), env);
-        const report = cli({ ...env, MATE_TASK: task.id }, ['report', 'working', 'Old run made progress']);
+        const report = cli({ ...env, MATE_TASK: task.id }, ['report', 'note', 'Old run made progress']);
         assert.equal(report.code, 0, report.err);
         const exit = cli(env, ['control', task.id, 'exit']);
         assert.equal(exit.code, 0, exit.err);

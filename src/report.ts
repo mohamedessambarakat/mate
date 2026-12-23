@@ -87,7 +87,7 @@ export function reportStatus(id: string, state: string, text: string, opts: { ke
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
   if (t.remote) throw new Error(`${id} runs on ${t.machine}: it reports there (its own mate report), and this machine reads the report from it`);
-  const line = formatStatusLine(state, text, { key: opts.key });
+  const line = formatStatusLine(state, text, { key: opts.key, ...(state === 'note' || state === 'resolved' ? { source: 'crew' } : {}) });
   const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env), env) : {};
   appendStatus(id, line, env);
   const lineNo = readStatus(id, env).at(-1)?.line ?? 0;

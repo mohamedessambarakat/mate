@@ -41,7 +41,7 @@ import { settingsTrustProblem } from './trust.ts';
 import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus, statusFor } from './report.ts';
-import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
+import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS, type StatusEvent } from './status.ts';
 import { controlRefusal, processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
@@ -656,6 +656,16 @@ export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): v
 
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
 
+function isCrewReport(event: StatusEvent): boolean {
+  if (event.state === 'resolved') return event.source === 'crew' || !event.text.startsWith('answered by mate:');
+  if (event.state === 'note') {
+    if (event.source === 'crew') return true;
+    return !event.text.startsWith('merged by mate (') &&
+      !(event.text === UNSAID && (event.key === USER_NOTE || event.key === USER_CORRECTION));
+  }
+  return statusFor(event.state) !== null;
+}
+
 export function startupState(t: Task, env: NodeJS.ProcessEnv, now = Date.now()): 'starting' | 'stuck at startup' | null {
   if (t.status !== 'running' || t.remote || !t.sessionStarted || !t.startedAt || !runnerAlive(t.id, env)) return null;
   const started = Date.parse(t.startedAt);
@@ -666,7 +676,7 @@ export function startupState(t: Task, env: NodeJS.ProcessEnv, now = Date.now()):
     return null;
   }
   const reported = readStatus(t.id, env).some((event) =>
-    statusFor(event.state) !== null && (t.statusLineAtLaunch !== undefined
+    isCrewReport(event) && (t.statusLineAtLaunch !== undefined
       ? event.line > t.statusLineAtLaunch
       : event.at !== null && event.at >= Math.floor(started / 1000)),
   );
