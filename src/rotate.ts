@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, openSync, readSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { pidAlive, readJson, writeJsonAtomic } from './fsx.ts';
-import { loadConfig } from './config.ts';
+import { loadConfig, MIN_CONTEXT_TOKENS } from './config.ts';
 import { stateDir } from './paths.ts';
 import { lockState, type Identity } from './session.ts';
 
@@ -10,7 +10,7 @@ import { lockState, type Identity } from './session.ts';
  * Context rotation for mate's own session. Durable records, not conversation memory, are the truth, so a long session is
  * rotated rather than left to fill up or compact:
  *
- *   1. NUDGE    past config.json's rotateAtTokens (0 turns it off) and MIN_GROWTH_TOKENS past the session's first model call,
+ *   1. NUDGE    past config.json's rotateAtTokens (0 turns it off; earlier on a model whose window is too small for it) and MIN_GROWTH_TOKENS past the session's first model call,
  *               the turn-end guard asks mate, once per session and again every RENUDGE_TOKENS more, to run the /remember
  *               sweep and then `mate rotate`
  *   2. REQUEST  `mate rotate` records state/rotate.json for this session's mate command (LAUNCHER_ENV)
@@ -26,6 +26,10 @@ const RENUDGE_TOKENS = 25_000;
  * context alone passes the rotation point would otherwise rotate in a loop.
  */
 const MIN_GROWTH_TOKENS = 20_000;
+/** Room above the rotation point for the turn that passes it, a second nudge, the /remember sweep and `mate rotate`. */
+const ROTATE_ROOM = 42_000;
+/** Claude Code compacts this many tokens before its auto-compact window is full (the "Autocompact buffer" of its /context). */
+const CLAUDE_COMPACT_BUFFER = 33_000;
 /** How much of the transcript's end is read to find the latest model call. */
 const TAIL_BYTES = 2 * 1024 * 1024;
 
@@ -43,6 +47,11 @@ interface RotationRecord {
   stoppedAt?: string;
 }
 
+interface WindowRecord {
+  launcher: string;
+  tokens: number;
+}
+
 interface NudgeRecord {
   session: string;
   tokens: number;
@@ -52,6 +61,7 @@ interface NudgeRecord {
 const rotatePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'rotate.json');
 const nudgePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'rotate-nudge.json');
 const readRotation = (env: NodeJS.ProcessEnv): RotationRecord | null => readJson<RotationRecord | null>(rotatePath(env), null);
+const windowPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'lead-window.json');
 const kTokens = (n: number): string => `${Math.round(n / 1000)}K`;
 
 /** The rotation point in tokens (config.json's rotateAtTokens); 0 means never rotate. An unreadable config never rotates. */
@@ -64,40 +74,70 @@ export function rotateAt(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * The context size of a main-thread model call in the session's transcript: input plus cache reads and writes. `newest`
- * (the default) is the current size, `first` the session's startup size. Null when the transcript is missing or has no
- * model call with usage yet.
+ * Where a lead that rotates at `rotateAtTokens` may compact: a compaction before that point would keep the context below it, so the
+ * session would never rotate. Null when rotation is off: the user's own setting stands.
  */
-export function contextTokens(transcript: string | undefined, which: 'newest' | 'first' = 'newest'): number | null {
-  if (!transcript || !existsSync(transcript)) return null;
+export const compactAt = (rotateAtTokens: number): number | null => (rotateAtTokens ? rotateAtTokens + ROTATE_ROOM : null);
+/** The same as Claude Code's autoCompactWindow; Claude Code caps it at the model's own window. */
+export const claudeWindow = (rotateAtTokens: number): number | null => (rotateAtTokens ? Math.max(MIN_CONTEXT_TOKENS, rotateAtTokens + ROTATE_ROOM + CLAUDE_COMPACT_BUFFER) : null);
+
+/** Keep the context window of the lead's model, which Claude Code tells its status line. A crew member's is not the lead's. */
+export function recordLeadWindow(payload: unknown, env: NodeJS.ProcessEnv): void {
+  const tokens = (payload as { context_window?: { context_window_size?: unknown } } | null)?.context_window?.context_window_size;
+  const launcher = env[LAUNCHER_ENV];
+  if (!launcher || env.MATE_TASK !== undefined || typeof tokens !== 'number' || !(tokens > 0)) return;
+  const old = readJson<WindowRecord | null>(windowPath(env), null);
+  if (old?.launcher !== launcher || old.tokens !== tokens) writeJsonAtomic(windowPath(env), { launcher, tokens } satisfies WindowRecord);
+}
+
+/** The context window of the lead's model: from Codex's own log, else from Claude Code's status line. Null when not known. */
+function modelWindow(transcript: string | undefined, env: NodeJS.ProcessEnv): number | null {
+  const codex = transcript && existsSync(transcript) ? [...readPart(transcript, 'newest').matchAll(/"model_context_window":(\d+)/g)].at(-1)?.[1] : undefined;
+  if (codex) return Number(codex);
+  const kept = readJson<WindowRecord | null>(windowPath(env), null);
+  return kept && kept.launcher === env[LAUNCHER_ENV] ? kept.tokens : null;
+}
+
+/** Up to TAIL_BYTES from the end (or the start) of a transcript. */
+function readPart(transcript: string, which: 'newest' | 'first'): string {
   const fd = openSync(transcript, 'r');
   try {
     const size = fstatSync(fd).size;
     const len = Math.min(size, TAIL_BYTES);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, which === 'first' ? 0 : size - len);
-    const lines = buf.toString('utf8').split('\n');
-    const order = which === 'first' ? lines.map((_, i) => i) : lines.map((_, i) => lines.length - 1 - i);
-    for (const i of order) {
-      const line = lines[i]!;
-      if (!line.includes('"usage"') && !line.includes('"token_count"')) continue;
-      let o: { type?: string; isSidechain?: boolean; message?: { usage?: Record<string, number> }; payload?: { type?: string; info?: { last_token_usage?: Record<string, number> } | null } };
-      try {
-        o = JSON.parse(line);
-      } catch {
-        continue; // a line at either end of the read may be cut
-      }
-      // Codex: a token_count event; its input count already includes the cached part.
-      const codex = o.payload?.type === 'token_count' ? o.payload.info?.last_token_usage : undefined;
-      if (codex) return codex.input_tokens ?? null;
-      const u = o.message?.usage;
-      if (o.type !== 'assistant' || o.isSidechain || !u) continue;
-      return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
-    }
-    return null;
+    return buf.toString('utf8');
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * The context size of a main-thread model call in the session's transcript: input plus cache reads and writes. `newest`
+ * (the default) is the current size, `first` the session's startup size. Null when the transcript is missing or has no
+ * model call with usage yet.
+ */
+export function contextTokens(transcript: string | undefined, which: 'newest' | 'first' = 'newest'): number | null {
+  if (!transcript || !existsSync(transcript)) return null;
+  const lines = readPart(transcript, which).split('\n');
+  const order = which === 'first' ? lines.map((_, i) => i) : lines.map((_, i) => lines.length - 1 - i);
+  for (const i of order) {
+    const line = lines[i]!;
+    if (!line.includes('"usage"') && !line.includes('"token_count"')) continue;
+    let o: { type?: string; isSidechain?: boolean; message?: { usage?: Record<string, number> }; payload?: { type?: string; info?: { last_token_usage?: Record<string, number> } | null } };
+    try {
+      o = JSON.parse(line);
+    } catch {
+      continue; // a line at either end of the read may be cut
+    }
+    // Codex: a token_count event; its input count already includes the cached part.
+    const codex = o.payload?.type === 'token_count' ? o.payload.info?.last_token_usage : undefined;
+    if (codex) return codex.input_tokens ?? null;
+    const u = o.message?.usage;
+    if (o.type !== 'assistant' || o.isSidechain || !u) continue;
+    return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+  }
+  return null;
 }
 
 /** A new launcher token for an mate command. */
@@ -110,10 +150,13 @@ const launcherPid = (token: string): number => Number(token.split(':')[0]);
  * per session and again every RENUDGE_TOKENS.
  */
 export function rotationNudge(me: Identity, transcript: string | undefined, env: NodeJS.ProcessEnv): string | null {
-  const limit = rotateAt(env);
+  const wanted = rotateAt(env);
   const launcher = env[LAUNCHER_ENV];
-  if (!limit || !me.session || !launcher) return null;
+  if (!wanted || !me.session || !launcher) return null;
   if (readRotation(env)?.launcher === launcher) return null; // already asked for
+  // A model with a small window compacts before it ever reaches the configured point, so its rotation comes earlier.
+  const window = modelWindow(transcript, env);
+  const limit = window === null ? wanted : Math.min(wanted, window - CLAUDE_COMPACT_BUFFER - ROTATE_ROOM);
   const tokens = contextTokens(transcript);
   if (tokens === null || tokens < limit) return null;
   if (tokens < (contextTokens(transcript, 'first') ?? 0) + MIN_GROWTH_TOKENS) return null;

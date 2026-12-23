@@ -268,26 +268,64 @@ export interface AddedText {
 
 /**
  * What high-confidence secrets look like inside text: key headers and the fixed formats of the common providers' tokens. A built-in,
- * deliberately short list (no scanner dependency): a match is almost never a false alarm (AWS's documented example key aside), and a miss is what looksSecret and the
- * project's own CI are for.
+ * deliberately short list (no scanner dependency): a match is almost never a false alarm, because the refusal cannot be waived, and a miss is what
+ * looksSecret and the project's own CI are for. The third entry says which matches are known not to be secret.
  */
-const SECRET_PATTERNS: readonly (readonly [string, RegExp, RegExp?])[] = [
+const SECRET_PATTERNS: readonly (readonly [string, RegExp, ((match: string) => boolean)?])[] = [
   ['private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
-  ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/, /EXAMPLE$/], // AWS's documentation key (AKIAIOSFODNN7EXAMPLE) is public
+  ['AWS access key id', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, (m) => m.endsWith('EXAMPLE')], // AWS's documentation key (AKIAIOSFODNN7EXAMPLE) is public
   ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}/],
+  ['GitHub token', /\bgithub_pat_[A-Za-z0-9_]{40,}/, isPlaceholder],
   ['Slack token', /\bxox[baprs]-[0-9A-Za-z-]{10,}/],
   ['Stripe live key', /\b[sr]k_live_[0-9A-Za-z]{16,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/],
   ['Anthropic API key', /\bsk-ant-[0-9A-Za-z_-]{20,}/],
   ['OpenAI API key', /\bsk-proj-[0-9A-Za-z_-]{20,}/],
+  ['OpenAI API key', /\bsk-[0-9A-Za-z]{32,}/, isPlaceholder], // the older format, 48 long; other providers use 32
+  ['Supabase secret key', /\bsb_secret_[0-9A-Za-z_-]{20,}/, isPlaceholder],
+  ['API key', /\bsk_[0-9a-f]{48}\b/], // ElevenLabs and others
+  ['signed token (JWT)', /\beyJ[0-9A-Za-z_-]{15,}\.eyJ[0-9A-Za-z_-]{15,}\.[0-9A-Za-z_-]{15,}/, isPublicJwt],
 ];
+
+function isPlaceholder(match: string): boolean {
+  return /x{6,}|example/i.test(match);
+}
+
+/** Tokens that are published on purpose: a Supabase project's anon key, its local demo keys, and the sample token of jwt.io. */
+function isPublicJwt(token: string): boolean {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { role?: unknown; iss?: unknown; sub?: unknown };
+    return claims.role === 'anon' || claims.iss === 'supabase-demo' || claims.sub === '1234567890';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A password, token, secret or API key given as a quoted value. Ordinary code and tests hold such lines too, so this is a finding
+ * the user can clear by file (`mate merge --not-a-secret`), never one of the refusals above.
+ */
+const QUOTED_CREDENTIAL = /(?:api[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["']([^"'\s$<{]{16,})["']/gi;
+const CREDENTIAL_PLACEHOLDER = /x{6,}|\.\.\.|your[_-]|example|placeholder|dummy|changeme|redacted|<[^>]+>|\$\{/i;
+
+/** The files in `added` whose added text gives a password, token or key as a quoted value. */
+export function quotedCredentials(added: readonly AddedText[]): string[] {
+  return [...new Set(added.filter(({ text }) => [...text.matchAll(QUOTED_CREDENTIAL)].some((m) => !CREDENTIAL_PLACEHOLDER.test(m[1] ?? ''))).map(({ path }) => path))];
+}
+
+/** Why a landing waits for the user to look at quoted credentials, or null. `cleared` holds the files the user said are fine. */
+export function credentialRefusal(what: string, id: string, added: readonly AddedText[], cleared: readonly string[] = []): string | null {
+  const found = quotedCredentials(added).filter((path) => !cleared.includes(path));
+  if (!found.length) return null;
+  return `not landing ${what}: lines it adds give a password, token or key as a quoted value in ${found.join(', ')}. If one is real, have the crew member remove it from the branch's commits, and rotate it. If the user looked and none is, run mate merge ${id} --approved --expected-head <sha> ${found.map((path) => `--not-a-secret ${path}`).join(' ')}. No pre-approval covers this. Nothing was merged.`;
+}
 
 /** The files in `added` whose added text holds a secret, each with the first kind found. Never returns the secret itself. */
 export function secretContents(added: readonly AddedText[]): { path: string; kind: string }[] {
   const found = new Map<string, string>();
   for (const { path, text } of added) {
     if (found.has(path)) continue;
-    const hit = SECRET_PATTERNS.find(([, re, exempt]) => [...text.matchAll(new RegExp(re.source, 'g'))].some((m) => !exempt?.test(m[0])));
+    const hit = SECRET_PATTERNS.find(([, re, exempt]) => [...text.matchAll(new RegExp(re.source, 'g'))].some((m) => !exempt?.(m[0])));
     if (hit) found.set(path, hit[0]);
   }
   return [...found].map(([path, kind]) => ({ path, kind }));

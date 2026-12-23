@@ -1,11 +1,12 @@
 import { correctionKey } from './corrections.ts';
 import { riskyRefusal } from './risky.ts';
+import { standingApprovals } from './preapproval.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, credentialRefusal, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -361,13 +362,20 @@ export function localAdded(clone: string, base: string, head: string, need: { me
   return { added, unscanned };
 }
 
+/** Every file that differs between two commits of a clone, deleted ones too, read from the real objects. */
+export function touchedPaths(clone: string, before: string, head: string): string[] {
+  const r = git(clone, ['--no-replace-objects', 'diff', before, head, '--no-renames', '--ignore-submodules=none', '--name-only', '-z']);
+  if (r.status !== 0) throw new Error(`Could not read the files ${head.slice(0, 12)} touches in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
+  return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
+}
+
 /**
  * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
  * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
  * branch and moves the default branch together. Returns one line; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = []): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -405,13 +413,13 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean):
     const history = names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]);
     const secrets = secretRefusal(branch, names(['diff', before, head]), history, added);
     if (secrets) throw new Error(secrets);
+    const quoted = credentialRefusal(branch, t.id, added, notSecret);
+    if (quoted) throw new Error(quoted);
     // Deleted and renamed files count too. Removing a CI workflow can be as risky as changing it.
-    const touched = real(['diff', before, head, '--no-renames', '--ignore-submodules=none', '--name-only', '-z']);
-    if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
-    const paths = touched.stdout.split(/[\0\r\n]+/).filter(Boolean);
+    const paths = touchedPaths(clone, before, head);
     if (selfMerge) {
-      const own = loadProjects(env).find((p) => p.name === t.project)?.riskyPaths;
-      const risky = riskyRefusal(branch, t.id, paths, own);
+      const project = loadProjects(env).find((p) => p.name === t.project);
+      const risky = riskyRefusal(branch, t.id, paths, project?.riskyPaths, standingApprovals(project));
       if (risky) throw new Error(risky);
     }
     assertReviewed(t, head, env, paths, !selfMerge, history);

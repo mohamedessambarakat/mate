@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codeRoot } from '../src/paths.ts';
-import { getTask } from '../src/tasks.ts';
+import { getTask, requireTask, saveTask } from '../src/tasks.ts';
 import { cli, ghCalls, git, idFrom, waitFor } from './helpers.ts';
 import { prProject, BRIEF, BRANCH, openPr } from './safety-fixture.ts';
 
@@ -26,4 +26,15 @@ export const REFUSED = /refusing a yolo self-merge of .*: .*Ask the user; only w
 export const nothingMerged = (p: { env: NodeJS.ProcessEnv; dir: string }, id: string) => {
   assert.equal(getTask(id, p.env)?.merge, undefined, 'nothing was recorded');
   assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
+};
+export const files = (...names: string[]) => ({ FAKE_GH_PR_FILES: names.map((filename) => JSON.stringify({ filename, status: 'modified' })).join('\n') });
+type Ready = Awaited<ReturnType<typeof ready>>['p'];
+export const configure = (p: Ready, ...flags: string[]) => {
+  const r = cli(p.env, ['add', p.source, '--name', 'repo', ...flags]);
+  assert.equal(r.code, 0, r.err);
+  return r.out;
+};
+export const setRisk = (p: Ready, id: string, risk: 'high' | 'irreversible') => {
+  const t = requireTask(id, p.env);
+  saveTask({ ...t, verification: { ...t.verification!, risk } }, p.env);
 };

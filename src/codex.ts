@@ -46,6 +46,8 @@ export interface ProfileInput {
   effort?: string;
   /** Hooks to run as `mate <command> <name>`, by Codex event. */
   hooks: Record<string, { command: string; name: string; timeout: number; async?: boolean }[]>;
+  /** The context size, in tokens, at which Codex compacts (it never waits past 90% of the model's window). Left out: the user's own setting. */
+  compactAt?: number | null;
   /** Instructions added to the session's own (developer_instructions): the lead's contract. */
   instructions?: string;
   /** Folders Codex should trust (load their .codex/ layer without the trust dialog). */
@@ -66,6 +68,7 @@ export function profileText(p: ProfileInput): string {
   const lines = ['# Written by mate for one session; mate removes it when the task closes.'];
   if (p.model) lines.push(`model = ${str(p.model)}`);
   if (p.effort) lines.push(`model_reasoning_effort = ${str(p.effort)}`);
+  if (p.compactAt) lines.push(`model_auto_compact_token_limit = ${p.compactAt}`);
   if (p.instructions) lines.push(`developer_instructions = ${str(p.instructions)}`);
   lines.push('', '[features]', 'hooks = true');
   for (const dir of p.trust ?? []) lines.push('', `[projects.${str(trustKey(dir))}]`, 'trust_level = "trusted"');

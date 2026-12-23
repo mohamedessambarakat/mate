@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
-import { looksSecret, secretRefusal } from '../src/git.ts';
+import { credentialRefusal, looksSecret, quotedCredentials, secretContents, secretRefusal } from '../src/git.ts';
 import { mergeLocal } from '../src/landing.ts';
 import { settingsTrustProblem } from '../src/trust.ts';
 import { getTask, type Task } from '../src/tasks.ts';
@@ -234,6 +234,8 @@ describe('secret-looking files and contents are never landed', () => {
   });
 
   // Built by concatenation so no literal secret sits in this repository.
+  const part = (claims: object) => Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const jwt = (claims: object) => [part({ alg: 'HS256', typ: 'JWT' }), part(claims), 's1G'.repeat(12)].join('.');
   const kinds: [string, string][] = [
     ['private key', `-----BEGIN ${'RSA '}PRIVATE KEY-----`],
     ['AWS access key id', `AK${'IA'}IOSFODNN7ABCDEFG`],
@@ -243,6 +245,12 @@ describe('secret-looking files and contents are never landed', () => {
     ['Google API key', `AI${'za'}${'a'.repeat(35)}`],
     ['Anthropic API key', `sk${'-ant-'}api03-${'a'.repeat(30)}`],
     ['OpenAI API key', `sk${'-proj-'}${'a'.repeat(30)}`],
+    ['OpenAI API key', `sk${'-'}${'a1B2'.repeat(12)}`],
+    ['AWS access key id', `AS${'IA'}IOSFODNN7ABCDEFG`],
+    ['GitHub token', `github${'_pat_'}${'a1B2_'.repeat(16)}`],
+    ['Supabase secret key', `sb${'_secret_'}${'a1B2-'.repeat(6)}`],
+    ['API key', `sk${'_'}${'a1b2'.repeat(12)}`],
+    ['signed token (JWT)', jwt({ role: 'service_role', iss: 'supabase' })],
   ];
 
   it('a local landing refuses added lines holding each kind of secret, naming the file and kind but never the secret', () => {
@@ -278,6 +286,27 @@ describe('secret-looking files and contents are never landed', () => {
     } finally {
       cleanup(dir);
     }
+  });
+
+  it('leaves published tokens, placeholders and names that only resemble a key alone', () => {
+    const fine = [
+      jwt({ role: 'anon', iss: 'supabase', ref: 'abcdefgh' }), jwt({ role: 'service_role', iss: 'supabase-demo' }), jwt({ sub: '1234567890', name: 'John Doe' }),
+      `sk${'-'}${'x'.repeat(48)}`, `github${'_pat_'}${'x'.repeat(60)}`, `class="sk-${['loading', 'spinner', 'with', 'a', 'very', 'long', 'name', 'indeed'].join('-')}"`, 'sk_translations_of_the_slovak_language_file_for_the_app', 'const eyJ = header.payload.signature;',
+    ];
+    for (const text of fine) assert.deepEqual(secretContents([{ path: 'a.ts', text }]), [], text);
+  });
+
+  it('a quoted password, token or key stops a landing until the user clears that file; ordinary code does not', () => {
+    const value = ['correct', 'horse', 'battery', '9'].join('-');
+    for (const text of [`password: '${value}'`, `"api_key": "${value}"`, `const TOKEN = "${value}";`, `client_secret='${value}'`]) assert.deepEqual(quotedCredentials([{ path: 'a.ts', text }]), ['a.ts'], text);
+    const ordinary = ["const token = readToken('a-long-argument-name');", "password: 'short'", "token: `${process.env.API_TOKEN}`", "apiKey: 'your-api-key-goes-here'", "secret: '<put your secret here>'", "label = { password: 'Enter your new password' }", "passwordHash: string;"];
+    for (const text of ordinary) assert.deepEqual(quotedCredentials([{ path: 'a.ts', text }]), [], text);
+    const added = [{ path: 'a.ts', text: `password = "${value}"` }, { path: 'b.ts', text: `token = "${value}"` }];
+    assert.equal(secretRefusal('feat/x', [], [], added), null, 'not one of the refusals nobody can waive');
+    const why = credentialRefusal('feat/x', 't-1', added, ['a.ts']) ?? '';
+    assert.match(why, /quoted value in b\.ts\. .*mate merge t-1 --approved --expected-head <sha> --not-a-secret b\.ts/);
+    assert.ok(!why.includes(value), 'the value is never printed');
+    assert.equal(credentialRefusal('feat/x', 't-1', added, ['a.ts', 'b.ts']), null);
   });
 
   it('secretRefusal names every file and kind found in added text', () => {

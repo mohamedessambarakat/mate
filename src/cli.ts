@@ -18,6 +18,7 @@ import { reportStatus } from './report.ts';
 import { ringWhenReady, sendMessage } from './steer.ts';
 import { localBriefing, runLiveChecks, startBriefing } from './briefing.ts';
 import { addProject, removeProject, tangleBranch } from './projects.ts';
+import { mergeChoices } from './preapproval.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
@@ -29,7 +30,7 @@ import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend, typeInto } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
 import { controlRefusal, identity, recordLeadSession } from './session.ts';
-import { newLauncher, requestRotation, ROTATED_NOTE, takeRotation } from './rotate.ts';
+import { newLauncher, recordLeadWindow, requestRotation, ROTATED_NOTE, takeRotation } from './rotate.ts';
 import { autoArm, turnEndGuard, type HookPayload } from './supervise.ts';
 import { ackWakes, describeDrain, drainWakes, readQueue } from './wakes.ts';
 import { listChecks, registerCheck, removeCheck, supervisionNeed, watchCycle, watcherHealthy } from './watch.ts';
@@ -57,9 +58,14 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--risk-based | --no-risk-based] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
             [--machine <hc machine>] [--risky-path <path prefix>]... [--release-check <merges>] [--slowdown-limit <percent>]
+            [--pre-approve dependencies|ci|hooks|deploy-files|high-risk|production]... [--merge-deploys | --no-merge-deploys]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
                                                     --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
+                                                    --pre-approve: kinds mate merges without asking you, none by default; the flags given replace the
+                                                    old list and --pre-approve "" clears it. It also holds while you are away (/afk). Failed checks, missing
+                                                    review or evidence, secrets, waivers, irreversible work and risky paths still stop;
+                                                    --merge-deploys: a merge deploys to production, so every merge asks unless "production" is pre-approved;
                                                     --release-check: start a release survey after that many merges; --slowdown-limit: when its
                                                     latency change counts, 20 by default; 0 clears either)
   mate projects                                    list registered projects
@@ -106,11 +112,12 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
   mate verify <id>                                 record sanitized verification JSON from stdin for this accepted revision
-  mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
+  mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--not-a-secret <file>]... [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings but docs need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit;
+                                                    --not-a-secret: you looked at this file's quoted password, token or key and it is not real
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -278,7 +285,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     // Claude Code's status line in mate's sessions: keep the usage reading, then print the user's own status line, if any.
     const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
     try {
-      recordClaudeUsage(JSON.parse(raw), env);
+      const payload: unknown = JSON.parse(raw);
+      recordClaudeUsage(payload, env);
+      recordLeadWindow(payload, env);
     } catch (err) {
       logHookError(env, `statusline: ${(err as Error).message}`);
     }
@@ -415,6 +424,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'live-command': { type: 'string', multiple: true },
         watch: { type: 'string', multiple: true },
         'risky-path': { type: 'string', multiple: true },
+        'pre-approve': { type: 'string', multiple: true },
+        'merge-deploys': { type: 'boolean' },
+        'no-merge-deploys': { type: 'boolean' },
         machine: { type: 'string' },
         'release-check': { type: 'string' },
         'slowdown-limit': { type: 'string' },
@@ -423,6 +435,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (values['risk-based'] && values['no-risk-based']) throw new Error('--risk-based and --no-risk-based contradict each other');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
       if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
+      if (values['merge-deploys'] && values['no-merge-deploys']) throw new Error('--merge-deploys and --no-merge-deploys contradict each other');
       if (values['trust-hooks'] && values['no-trust-hooks']) throw new Error('--trust-hooks and --no-trust-hooks contradict each other');
       // A repeated flag replaces the whole list; an empty value (--watch "") clears it.
       const list = (v: unknown): string[] | undefined => (v === undefined ? undefined : (v as string[]).filter((x) => x.trim() !== ''));
@@ -445,6 +458,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           liveCommands: list(values['live-command']),
           watch: list(values.watch),
           riskyPaths: list(values['risky-path']),
+          preApprove: list(values['pre-approve']),
+          mergeDeploys: values['merge-deploys'] ? true : values['no-merge-deploys'] ? false : undefined,
           machine: values.machine as string | undefined,
           releaseCheck: whole('release-check'),
           slowdownLimit: whole('slowdown-limit'),
@@ -452,7 +467,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself; risky changes still ask)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      for (const line of mergeChoices(p)) out(line);
       if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own mate there)`);
       if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the user confirmed them)');
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
@@ -509,6 +525,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           p.liveCommands ? `live commands: ${p.liveCommands.length ? p.liveCommands.join(' | ') : '(none)'}` : '',
           p.watch?.length ? `watch: ${p.watch.join(' | ')}` : '',
           p.riskyPaths?.length ? `risky paths (merge asks you): ${p.riskyPaths.join(' | ')}` : '',
+          ...mergeChoices(p),
           p.releaseCheck ? `release check: every ${p.releaseCheck} merges` : '',
           p.slowdownLimit ? `slowdown limit: ${p.slowdownLimit}%` : '',
         ].filter(Boolean);
@@ -698,6 +715,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'expected-head': { type: 'string' },
         'allow-red': { type: 'string' },
         'allow-missing': { type: 'string' },
+        'not-a-secret': { type: 'string', multiple: true },
         method: { type: 'string' },
       });
       if (!positionals[0]) throw new Error('merge needs a task id');
@@ -714,6 +732,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           expectedHead: head,
           allowRed: values['allow-red'] as string | undefined,
           allowMissing: values['allow-missing'] as string | undefined,
+          notSecret: values['not-a-secret'] as string[] | undefined,
           method: method as 'squash' | 'merge' | 'rebase' | undefined,
         },
         env,

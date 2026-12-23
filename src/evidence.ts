@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { acceptanceCriteria, BUILD_RISKS, type BuildRisk } from './delivery.ts';
-import { secretContents } from './git.ts';
+import { quotedCredentials, secretContents } from './git.ts';
+import { projectApprovals } from './preapproval.ts';
 import { briefFile, mutateTask, requireTask, type Task } from './tasks.ts';
 
 export interface Verification {
@@ -45,7 +46,9 @@ export function recordEvidence(id: string, raw: string, env: NodeJS.ProcessEnv) 
   if (Buffer.byteLength(raw) > 65536) throw new Error('Evidence exceeds 64 KiB. Use short references.');
   let report: Verification;
   try { report = JSON.parse(raw); } catch { throw new Error('Expected verification JSON on stdin.'); }
-  if (secretContents([{path:'verification',text:JSON.stringify(report)}]).length) throw new Error('Remove secrets from verification.');
+  // Without JSON's escapes, so a quoted value reads as it was written.
+  const added = [{ path: 'verification', text: JSON.stringify(report).replaceAll('\\"', '"') }];
+  if (secretContents(added).length || quotedCredentials(added).length) throw new Error('Remove secrets from verification.');
   mutateTask(id, t => {
     if (!t.mode || t.merge) throw new Error('Verification requires an unmerged build.');
     validate(report, t.prHead ?? t.localDoneHead ?? '', id, env);
@@ -65,7 +68,9 @@ export function assertEvidence(t: Task, head: string, env: NodeJS.ProcessEnv, ap
   if (!report) throw new Error('Missing verification. Run mate verify ' + t.id + ' with evidence JSON on stdin.');
   validate(report,head,t.id,env);
   assertPassing(report);
-  const highImpact = report.risk === 'high' || report.risk === 'irreversible' || current.risk === 'high' || current.risk === 'irreversible';
+  const irreversible = report.risk === 'irreversible' || current.risk === 'irreversible';
+  const highImpact = irreversible || report.risk === 'high' || current.risk === 'high';
   if (current.riskRouted && highImpact) throw new Error('Verification identified high-impact work. Redispatch as a no-mistakes build and review its accepted revision.');
-  if (!approved && highImpact) throw new Error('High-impact work needs explicit approval for this revision.');
+  // A pre-approval covers high risk only: work that cannot be undone is approved one revision at a time.
+  if (!approved && highImpact && (irreversible || !projectApprovals(t.project, env).includes('high-risk'))) throw new Error('High-impact work needs explicit approval for this revision.');
 }

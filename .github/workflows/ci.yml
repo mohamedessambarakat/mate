@@ -77,7 +77,7 @@ jobs:
           cache: npm
       - name: Check CI classification and policy rules
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
-        run: node --test .github/classify-ci.test.mjs
+        run: node --test ".github/*.test.mjs"
       - name: Check tested content first
         if: needs.changes.outputs.lane == 'linux'
         run: node --test test/brand.test.ts test/readme.test.ts
@@ -118,7 +118,7 @@ jobs:
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
 
   macos:
-    # Its own job, outside the required check: hosted macOS runners are often not available.
+    # Its own job, outside the required check: hosted macOS runners are often not available. macos-report makes a failure on main visible.
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     timeout-minutes: 20
@@ -132,10 +132,33 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        # A hang fails here. At the job's own limit it would end as cancelled, like a job that no runner picked up.
+        timeout-minutes: 15
       - name: Install globally and run
         run: |
           npm install -g .
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
+
+  macos-report:
+    # Main only: one issue stays open while macOS fails there. Nothing needs this job, so no merge waits for it.
+    needs: macos
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node .github/macos-report.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.macos.result }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   required:
     # The one check main requires. It always reports, and passes only when every Linux and Windows job that should run passed.
