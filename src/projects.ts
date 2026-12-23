@@ -153,6 +153,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.riskyPaths ?? old?.riskyPaths)?.length ? { riskyPaths: opts.riskyPaths ?? old?.riskyPaths } : {}),
     ...((opts.releaseCheck ?? old?.releaseCheck) ? { releaseCheck: opts.releaseCheck ?? old?.releaseCheck } : {}),
     ...((opts.slowdownLimit ?? old?.slowdownLimit) ? { slowdownLimit: opts.slowdownLimit ?? old?.slowdownLimit } : {}),
+    ...(old?.testSetup ? { testSetup: old.testSetup } : {}),
   };
   try {
     const bad = project.live ? liveProblem(dest, project.live, env) : null;

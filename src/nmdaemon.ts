@@ -252,7 +252,7 @@ export function readDaemon(env: NodeJS.ProcessEnv): DaemonReading | null {
 }
 
 /** The NM_HOME the daemon serves. */
-const nmRoot = (env: NodeJS.ProcessEnv): string => resolve(env.NM_HOME || join(homedir(), '.no-mistakes'));
+export const nmRoot = (env: NodeJS.ProcessEnv): string => resolve(env.NM_HOME || join(homedir(), '.no-mistakes'));
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

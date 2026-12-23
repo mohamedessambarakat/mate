@@ -24,11 +24,15 @@ export function readJson<T>(path: string, fallback: T): T {
   }
 }
 
-/** Write via a temp file + rename so readers never see a half-written file. */
 export function writeJsonAtomic(path: string, data: unknown): void {
+  writeTextAtomic(path, JSON.stringify(data, null, 2) + '\n');
+}
+
+/** Write via a temp file + rename so readers never see a half-written file. `mode` is the new file's permissions (default: the umask's). */
+export function writeTextAtomic(path: string, text: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  writeFileSync(tmp, text, mode === undefined ? {} : { mode });
   // On Windows the rename can fail briefly while another process has the target open.
   for (let attempt = 0; ; attempt++) {
     try {
