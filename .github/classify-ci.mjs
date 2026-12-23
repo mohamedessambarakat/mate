@@ -15,17 +15,6 @@ function portablePolicyChange(path, base, head) {
   });
 }
 
-// A PR runs on macOS when it touches the modules that start, stop or talk to processes, terminals and the file system, or
-// when a line it adds or removes in other source is OS-specific. Everything runs there again on main.
-const platformModule = /^src\/(?:capacity|command|fsx|nmdaemon|paths|proc|ram|session|terminal|worktree)\.ts$/;
-const osSpecificLine = /^[+-].*(?:process\.platform|\bplatform\(|\b(?:win32|darwin|macos)\b|\w*(?:symlink|chmod|kill|umask)\w*\(|\bSIG[A-Z]{2,}\b|['\x22](?:node:)?(?:child_process|tty|net)['\x22]|\b(?:spawn(?:Sync|Agent)?|fork|exec(?:File)?Sync|execFile)\(|\b(?:detached|stdio|windowsHide|shell)\s*:)/m;
-
-function needsMac(path, base, head) {
-  if (/^test\/.+\.(?:ts|mjs)$/.test(path)) return false;
-  if (!/^src\/.+\.ts$/.test(path) || platformModule.test(path)) return true;
-  return osSpecificLine.test(execFileSync('git', ['diff', '--text', '-U0', '--no-renames', '--no-ext-diff', '--no-textconv', base, head, '--', path], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
-}
-
 function classify(base, head) {
   if (![base, head].every((sha) => /^[0-9a-f]{40}$/.test(sha ?? '') && !/^0+$/.test(sha))) return 'full';
 
@@ -47,13 +36,11 @@ function classify(base, head) {
 
     if (checkedText.has(path) || /^(prompts|skills|roles)\/.+\.md$/.test(path)
       || (modifiedFile && portablePolicy.has(path) && portablePolicyChange(path, base, head))) {
-      if (lane !== 'nomac') lane = 'linux';
+      lane = 'linux';
       continue;
     }
     if (/^docs\/.+\.(?:md|html|png|jpe?g|svg)$/.test(path)) continue;
-    // macOS runners queue for a long time, so a PR leaves them to the run on main unless it needs them.
-    if (process.env.EVENT !== 'pull_request' || needsMac(path, base, head)) return 'full';
-    lane = 'nomac';
+    return 'full';
   }
   return lane;
 }
