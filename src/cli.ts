@@ -63,8 +63,8 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
                                                     --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
                                                     --pre-approve: kinds mate merges without asking you, none by default; the flags given replace the
-                                                    old list and --pre-approve "" clears it. Failed checks, missing review or evidence, secrets, waivers,
-                                                    irreversible work, risky paths and merges while you are away still stop;
+                                                    old list and --pre-approve "" clears it. It also holds while you are away (/afk). Failed checks, missing
+                                                    review or evidence, secrets, waivers, irreversible work and risky paths still stop;
                                                     --merge-deploys: a merge deploys to production, so every merge asks unless "production" is pre-approved;
                                                     --release-check: start a release survey after that many merges; --slowdown-limit: when its
                                                     latency change counts, 20 by default; 0 clears either)

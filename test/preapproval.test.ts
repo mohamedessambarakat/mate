@@ -4,28 +4,15 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { enterAway, leaveAway } from '../src/away.ts';
 import { loadProjects, validateProjects } from '../src/config.ts';
-import { assertEvidence } from '../src/evidence.ts';
 import { PRE_APPROVAL_KINDS, riskyRefusal } from '../src/risky.ts';
 import { prWatch } from '../src/merge.ts';
 import { getTask, requireTask, saveTask } from '../src/tasks.ts';
 import { cleanup, cli, makeHome, makeRepo, git } from './helpers.ts';
 import { reviewed, reviewedLocal } from './review-fixture.ts';
 import { openPr } from './safety-fixture.ts';
-import { merge, nothingMerged, ready, RUN } from './yolo-fixture.ts';
+import { configure, files, merge, nothingMerged, ready, RUN, setRisk } from './yolo-fixture.ts';
 
-const files = (...names: string[]) => ({ FAKE_GH_PR_FILES: names.map((filename) => JSON.stringify({ filename, status: 'modified' })).join('\n') });
 const EVERYTHING = [...PRE_APPROVAL_KINDS.flatMap((k) => ['--pre-approve', k]), '--merge-deploys'];
-type P = Awaited<ReturnType<typeof ready>>['p'];
-const configure = (p: P, ...flags: string[]) => {
-  const r = cli(p.env, ['add', p.source, '--name', 'repo', ...flags]);
-  assert.equal(r.code, 0, r.err);
-  return r.out;
-};
-const setRisk = (p: P, id: string, risk: 'high' | 'irreversible') => {
-  const t = requireTask(id, p.env);
-  saveTask({ ...t, verification: { ...t.verification!, risk } }, p.env);
-};
-
 describe('choosing what may merge without asking', () => {
   it('is off by default, set and cleared by mate add, shown by add and projects, and refuses what makes no sense', () => {
     const { dir, env } = makeHome();
@@ -41,6 +28,7 @@ describe('choosing what may merge without asking', () => {
       assert.match(add('--merge-deploys', '--no-merge-deploys').err, /contradict/);
       assert.match(add('--merge-deploys').out, /production: a merge deploys, so mate asks you before every merge/);
       const set = add('--pre-approve', 'production', '--pre-approve', 'dependencies');
+      assert.match(set.out, /a pre-approval also holds while you are away \(\/afk\)/);
       assert.match(set.out, /pre-approved\): dependencies: dependency manifests and lockfiles\nasks you before merging: ci, hooks, deploy-files, high-risk\nproduction: a merge deploys, and mate merges without asking \(pre-approved\)/);
       assert.match(cli(env, ['projects']).out, /pre-approved\): dependencies: [\s\S]*production: a merge deploys, and mate merges without asking/);
       add('--notes', 'x');
@@ -141,6 +129,9 @@ describe('a merge on a pre-approval', () => {
       reviewedLocal({ id: 'x', title: 'x', project: 'r', agent: 'fake', cwd: clone, repo: clone, worktree: null, branch: 'ci/x', baseSha: null, mode: 'local-only', localDoneHead: head, status: 'done', createdAt: now, updatedAt: now, startedAt: now, runs: 1, followUps: [], seen: true }, env);
       assert.match(cli(env, ['merge', 'x']).err, /Dockerfile \(deploy or infrastructure\)/);
       assert.equal(cli(env, ['add', repo, '--name', 'r', '--pre-approve', 'deploy-files']).code, 0);
+      enterAway('afk', null, {}, env);
+      assert.match(cli(env, ['merge', 'x']).err, /local-only landing waits for their return/);
+      leaveAway(env);
       const r = cli(env, ['merge', 'x']);
       assert.equal(r.code, 0, r.err);
       assert.deepEqual(getTask('x', env)?.merge?.preApproved, ['deploy-files']);
@@ -151,7 +142,7 @@ describe('a merge on a pre-approval', () => {
 });
 
 describe('with everything pre-approved, these still stop', () => {
-  it('red, missing or moved checks, no review, no evidence, irreversible work, secrets, waivers, risky paths and risk-routed builds', async () => {
+  for (const away of [false, true]) it(`red or missing checks, no review, no evidence, irreversible work, secrets, waivers, risky paths and risk-routed builds${away ? ', while the user is away too' : ''}`, async () => {
     const { p, id, head } = await ready('direct-PR');
     try {
       configure(p, ...EVERYTHING);
@@ -161,6 +152,8 @@ describe('with everything pre-approved, these still stop', () => {
         assert.match(r.err, why);
         nothingMerged(p, id);
       };
+      if (away) enterAway('afk', null, {}, p.env);
+      const waiver = away ? /needs them present/ : /needs a current, explicit instruction/;
       stops(/Missing or unsuccessful independent review/);
       reviewed(p.env, id);
       const accepted = requireTask(id, p.env);
@@ -181,8 +174,9 @@ describe('with everything pre-approved, these still stop', () => {
       const quoted = { FAKE_GH_PR_FILES: JSON.stringify({ filename: 'a.test.ts', status: 'modified', patch: `@@ -1 +1 @@\n+password: "${['correct', 'horse', 'battery'].join('-')}"` }) };
       stops(/quoted value in a\.test\.ts/, quoted);
       stops(/quoted value in a\.test\.ts/, quoted, '--approved', '--expected-head', head);
-      stops(/possible secret, needs a current, explicit instruction/, quoted, '--not-a-secret', 'a.test.ts');
-      stops(/Waiving a check/, {}, '--allow-red', 'test');
+      stops(waiver, quoted, '--not-a-secret', 'a.test.ts');
+      stops(waiver, {}, '--allow-red', 'test');
+      stops(waiver, {}, '--allow-missing', 'test');
       const check = (conclusion: string) => ({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion, startedAt: '2026-11-22T10:00:00Z' }] });
       writeFileSync(p.prFile, openPr(head, check('FAILURE')));
       stops(/check 'test' is not green/);
@@ -191,7 +185,9 @@ describe('with everything pre-approved, these still stop', () => {
       writeFileSync(p.prFile, openPr(head));
       configure(p, '--risky-path', 'core/');
       stops(/core\/package\.json \(marked risky for this project\)/, files('core/package.json'));
-      const cleared = merge(p, id, quoted, '--approved', '--expected-head', head, '--not-a-secret', 'a.test.ts');
+      const clear = ['--approved', '--expected-head', head, '--not-a-secret', 'a.test.ts'];
+      if (away) return stops(waiver, quoted, ...clear);
+      const cleared = merge(p, id, quoted, ...clear);
       assert.equal(cleared.code, 0, cleared.err);
       assert.deepEqual([getTask(id, p.env)?.merge?.authority, getTask(id, p.env)?.merge?.preApproved], ['user', undefined]);
     } finally {
@@ -199,34 +195,16 @@ describe('with everything pre-approved, these still stop', () => {
     }
   });
 
-  it('a pre-approval does not count while the user is away, but green routine work still merges', async () => {
-    const { p, id } = await ready('direct-PR');
-    try {
-      reviewed(p.env, id);
-      configure(p, ...EVERYTHING);
-      enterAway('afk', null, {}, p.env);
-      assert.match(merge(p, id, {}).err, /deploys to production \(pre-approved, but the user is away\)/);
-      configure(p, '--no-merge-deploys');
-      assert.match(merge(p, id, files('package.json')).err, /package\.json \(dependencies\)/);
-      setRisk(p, id, 'high');
-      assert.throws(() => assertEvidence(requireTask(id, p.env), requireTask(id, p.env).prHead!, p.env), /explicit approval/);
-      nothingMerged(p, id);
-      reviewed(p.env, id, false);
-      const r = merge(p, id, files('src/a.ts'));
-      assert.equal(r.code, 0, r.err);
-      assert.equal(getTask(id, p.env)?.merge?.preApproved, undefined);
-      leaveAway(p.env);
-    } finally {
-      cleanup(p.dir);
-    }
-  });
-
   it('a no-mistakes build without a passed pipeline, and any merge with yolo off', async () => {
-    const { p, id } = await ready();
+    const { p, id, head } = await ready();
     try {
       reviewed(p.env, id);
       configure(p, ...EVERYTHING);
       assert.match(merge(p, id, {}).err, /does not show a passed review/);
+      enterAway('afk', null, {}, p.env);
+      assert.match(merge(p, id, {}).err, /does not show a passed review/);
+      assert.match(merge(p, id, {}, '--approved', '--expected-head', head, '--waive-pipeline').err, /needs them present/);
+      leaveAway(p.env);
       configure(p, '--no-yolo');
       assert.match(merge(p, id, { FAKE_NM_RUN: RUN }).err, /merges only when the user says "merge it"/);
       nothingMerged(p, id);

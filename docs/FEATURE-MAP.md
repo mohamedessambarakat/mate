@@ -7,6 +7,6 @@ These test files give focused feedback before opening a PR. The regular test sui
 | Focused checks and reviewer handoff | src/features.ts, src/cli.ts, src/delivery.ts, src/squad.ts, src/remote.ts, skills/agent/build-landing.md, docs/FEATURE-MAP.md | test/features.test.ts | |
 | Accepted revision evidence | src/evidence.ts, src/reviews.ts, src/landing.ts, src/merge.ts, src/pr.ts | test/evidence.test.ts | |
 | Model updates | src/models.ts, src/model-probe.ts, src/settings.ts, src/setup.ts, src/digest.ts | test/models.test.ts | |
-| Merge pre-approvals | src/preapproval.ts, src/risky.ts, src/projects.ts | test/preapproval.test.ts | |
+| Merge pre-approvals | src/preapproval.ts, src/risky.ts, src/projects.ts | test/preapproval.test.ts, test/preapproval-away.test.ts | |
 | Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
 | Test setup for the pipeline | src/detect.ts, src/nmconfig.ts, src/testsetup.ts | test/test-setup.test.ts | |

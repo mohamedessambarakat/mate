@@ -36,6 +36,8 @@ export interface MergeRecord {
   authority: 'user' | 'yolo' | 'forge' | 'boss';
   /** The user's pre-approvals this merge needed and ran on (yolo only, see preapproval.ts). */
   preApproved?: import('./risky.ts').PreApproval[];
+  /** mate merged it while the user was away (/afk). */
+  whileAway?: boolean;
   /** squash / merge / rebase, a local fast-forward, or merged on GitHub. */
   how: string;
   commit?: string;

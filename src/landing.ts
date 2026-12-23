@@ -419,7 +419,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, 
     const paths = touchedPaths(clone, before, head);
     if (selfMerge) {
       const project = loadProjects(env).find((p) => p.name === t.project);
-      const risky = riskyRefusal(branch, t.id, paths, project?.riskyPaths, standingApprovals(project, env));
+      const risky = riskyRefusal(branch, t.id, paths, project?.riskyPaths, standingApprovals(project));
       if (risky) throw new Error(risky);
     }
     assertReviewed(t, head, env, paths, !selfMerge, history);

@@ -2,7 +2,7 @@ import { assertReviewed } from './reviews.ts';
 import { recordGreenChecks } from './timing.ts';
 import { riskyChanges, riskyKinds, riskyRefusal, type PreApproval } from './risky.ts';
 import { productionRefusal, standingApprovals } from './preapproval.ts';
-import { awayMergeRefusal } from './away.ts';
+import { awayMergeRefusal, userAway } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
@@ -54,7 +54,7 @@ function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessE
   if (waiving && !opts.approved) throw new Error('Waiving a check that is not green or has not reported, or a possible secret, needs a current, explicit instruction from the user (--approved). Nothing was merged.');
   if (opts.waivePipeline && t.mode !== 'no-mistakes') throw new Error('--waive-pipeline applies only to no-mistakes builds.');
   if (opts.approved) return 'user';
-  const production = p.yolo ? productionRefusal(p, t.id, env) : null;
+  const production = p.yolo ? productionRefusal(p, t.id) : null;
   if (production) throw new Error(production);
   if (p.yolo) return 'yolo';
   throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved --expected-head <sha>). Nothing was merged.`);
@@ -64,10 +64,10 @@ function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessE
 function usedApprovals(t: Task, p: Project, touched: readonly string[], env: NodeJS.ProcessEnv): { preApproved?: PreApproval[] } {
   const current = requireTask(t.id, env);
   const needed: PreApproval[] = [...riskyKinds(touched), ...(current.risk === 'high' || current.verification?.risk === 'high' ? ['high-risk' as const] : []), ...(p.mergeDeploys ? ['production' as const] : [])];
-  const used = standingApprovals(p, env).filter((k) => needed.includes(k));
+  const used = standingApprovals(p).filter((k) => needed.includes(k));
   return used.length ? { preApproved: used } : {};
 }
-const authorityText = (m: MergeRecord): string => `${m.authority}${m.preApproved ? `, pre-approved: ${m.preApproved.join(', ')}` : ''}`;
+const authorityText = (m: MergeRecord): string => `${m.authority}${m.preApproved ? `, pre-approved: ${m.preApproved.join(', ')}` : ''}${m.whileAway ? ', while the user was away' : ''}`;
 
 function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
   mutateTask(id, () => ({ merge }), env);
@@ -174,7 +174,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     }
   }
   if (by === 'yolo') {
-    const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths, standingApprovals(p, env));
+    const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths, standingApprovals(p));
     if (risky) throw new Error(risky);
   }
   const again = viewPr(url, cwd, env);
@@ -194,7 +194,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (after.state.toUpperCase() !== 'MERGED') {
     throw new Error(`${merged.ok ? 'gh reported success, but' : `gh pr merge failed (${merged.said}), and`} ${url} reads ${after.state.toLowerCase()}, not merged. Nothing is recorded as landed.`);
   }
-  const merge: MergeRecord = { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, ...approvals, how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) };
+  const merge: MergeRecord = { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, ...approvals, ...(userAway(env) ? { whileAway: true } : {}), how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) };
   record(id, merge, env);
   mutateTask(id, () => ({ prHead: checks.head }), env);
   out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : authorityText(merge)})`);
@@ -290,7 +290,7 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const project = loadProjects(env).find((p) => p.name === t.project);
   // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
   if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
-  const next = project?.yolo && !productionRefusal(project, id, env) ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved --expected-head <sha>)`;
+  const next = project?.yolo && !productionRefusal(project, id) ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved --expected-head <sha>)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }
 

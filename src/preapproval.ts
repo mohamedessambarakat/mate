@@ -1,4 +1,3 @@
-import { userAway } from './away.ts';
 import { loadProjects, type Project } from './config.ts';
 import { PRE_APPROVAL_KINDS, PRE_APPROVALS, type PreApproval } from './risky.ts';
 
@@ -7,17 +6,16 @@ import { PRE_APPROVAL_KINDS, PRE_APPROVALS, type PreApproval } from './risky.ts'
  * crew member may not run; nothing in a project's repository is read for it. It stands in for the user's yes and nothing else.
  */
 
-/** The kinds that count right now: none without yolo, and none while the user is away. */
-export function standingApprovals(p: Pick<Project, 'yolo' | 'preApproved'> | undefined, env: NodeJS.ProcessEnv): PreApproval[] {
-  return p?.yolo && p.preApproved && !userAway(env) ? p.preApproved : [];
+/** The kinds that count: none without yolo. They hold while the user is away too, since they were chosen in advance for exactly that. */
+export function standingApprovals(p: Pick<Project, 'yolo' | 'preApproved'> | undefined): PreApproval[] {
+  return p?.yolo && p.preApproved ? p.preApproved : [];
 }
-export const projectApprovals = (name: string, env: NodeJS.ProcessEnv): PreApproval[] => standingApprovals(loadProjects(env).find((p) => p.name === name), env);
+export const projectApprovals = (name: string, env: NodeJS.ProcessEnv): PreApproval[] => standingApprovals(loadProjects(env).find((p) => p.name === name));
 
 /** Why a self-merge of a project whose merges deploy to production waits for the user, or null. */
-export function productionRefusal(p: Project, id: string, env: NodeJS.ProcessEnv): string | null {
-  if (!p.mergeDeploys || standingApprovals(p, env).includes('production')) return null;
-  const why = p.preApproved?.includes('production') ? ' (pre-approved, but the user is away)' : '';
-  return `not merging ${id} on my own: merging ${p.name} deploys to production${why}, so it waits for the user's yes; then run mate merge ${id} --approved --expected-head <sha>. Nothing was merged.`;
+export function productionRefusal(p: Project, id: string): string | null {
+  if (!p.mergeDeploys || standingApprovals(p).includes('production')) return null;
+  return `not merging ${id} on my own: merging ${p.name} deploys to production, so it waits for the user's yes; then run mate merge ${id} --approved --expected-head <sha>. Nothing was merged.`;
 }
 
 /** The merge choices of a project in plain lines, for `mate add` and `mate projects`. */
@@ -38,5 +36,6 @@ export function mergeChoices(p: Project): string[] {
             ? 'a merge deploys, and mate merges without asking (pre-approved)'
             : 'a merge deploys, so mate asks you before every merge'
     }`,
+    ...(yes.length ? ['a pre-approval also holds while you are away (/afk)'] : []),
   ];
 }
