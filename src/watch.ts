@@ -369,7 +369,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
     if (startup === 'starting') continue;
     if (startup === 'stuck at startup' && mem.startup[t.id] !== t.runs) {
       mem.startup[t.id] = t.runs;
-      wakes.push({ kind: 'stale', key: `task:${t.id}`, reason: `stale: ${t.id} (never got past startup: no first turn or status report was recorded. Check its tab for a prompt or error)` });
+      wakes.push({ kind: 'stale', key: `task:${t.id}`, reason: `stale: ${t.id} (never got past startup: no first turn or crew report was recorded. Check its tab for a prompt or error)` });
       continue;
     }
     // Stale: no progress past the threshold for what the terminal says the agent is doing, and no declared wait.

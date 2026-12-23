@@ -657,9 +657,9 @@ export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): v
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
 
 function isCrewReport(event: StatusEvent): boolean {
-  if (event.state === 'resolved') return event.source === 'crew' || !event.text.startsWith('answered by mate:');
+  if (event.source) return event.source === 'crew';
+  if (event.state === 'resolved') return !event.text.startsWith('answered by mate:');
   if (event.state === 'note') {
-    if (event.source === 'crew') return true;
     return !event.text.startsWith('merged by mate (') &&
       !(event.text === UNSAID && (event.key === USER_NOTE || event.key === USER_CORRECTION));
   }

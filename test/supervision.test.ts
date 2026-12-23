@@ -386,6 +386,30 @@ describe('watcher classification', () => {
       }
     });
 
+    it(`keeps a held ${agent} flagged when the lead reports on its behalf`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const held = await launch('Waiting while the lead reports');
+        mutateTask(held.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        for (const state of ['note', 'working']) {
+          const result = cli(env, ['report', state, '--task', held.id, 'Lead checked the tab']);
+          assert.equal(result.code, 0, result.err);
+          assert.match(status(held.id), /  stuck at startup  /);
+        }
+        assert.match(status(), new RegExp(`${held.id} .*stuck at startup`));
+        const wakes = scan(env);
+        assert.equal(wakes.length, 1);
+        assert.equal(wakes[0]?.key, `task:${held.id}`);
+        assert.match(wakes[0]?.reason ?? '', /never got past startup/);
+        const crew = cli(env, ['report', 'note', '--task', held.id, 'Read the brief'], undefined, held.cwd);
+        assert.equal(crew.code, 0, crew.err);
+        assert.match(status(held.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+      } finally {
+        close();
+      }
+    });
+
     it(`checks a relaunched ${agent} from its new startup and still checks later stalls`, async () => {
       const { env, launch, launched, startTurn, status, close } = startupHome();
       try {

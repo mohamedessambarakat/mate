@@ -33,7 +33,7 @@ export interface StatusEvent {
   /** Unix seconds from `[at=<epoch>]`, or null when the stamp is missing or not plain digits. */
   at: number | null;
   key?: string;
-  source?: 'crew';
+  source?: 'crew' | 'lead';
   text: string;
   /** Its line number in the file, from 1. */
   line: number;
@@ -45,7 +45,7 @@ const KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const LINE_RE = /^([a-z][a-z-]*)((?:\s*\[[a-z]+=[^\]\r\n]*\])*)\s*:\s?(.*)$/i;
 
 /** One status line, ready to append (one line: newlines in the text become spaces). Throws on an unknown verb or a bad key. */
-export function formatStatusLine(state: string, text: string, opts: { at?: number; key?: string; source?: 'crew' } = {}): string {
+export function formatStatusLine(state: string, text: string, opts: { at?: number; key?: string; source?: StatusEvent['source'] } = {}): string {
   if (!(STATUS_VERBS as readonly string[]).includes(state)) throw new Error(`Unknown status "${state}": use one of ${STATUS_VERBS.join(', ')}`);
   if (opts.key !== undefined && !KEY_RE.test(opts.key)) throw new Error(`Invalid key "${opts.key}": letters, digits, . _ - only`);
   const one = text.replace(/\s*\r?\n\s*/g, ' ').trim();
@@ -60,7 +60,8 @@ export function parseStatusLine(raw: string, line = 0): StatusEvent | null {
   if (!m) return null;
   const tags = Object.fromEntries([...(m[2] ?? '').matchAll(/\[([a-z]+)=([^\]]*)\]/gi)].map((t) => [(t[1] as string).toLowerCase(), (t[2] as string).trim()]));
   const at = /^\d+$/.test(tags.at ?? '') ? Number(tags.at) : null;
-  return { state: (m[1] as string).toLowerCase(), at, ...(tags.key ? { key: tags.key } : {}), ...(tags.source === 'crew' ? { source: 'crew' } : {}), text: (m[3] ?? '').trim(), line };
+  const source = tags.source === 'crew' || tags.source === 'lead' ? tags.source : undefined;
+  return { state: (m[1] as string).toLowerCase(), at, ...(tags.key ? { key: tags.key } : {}), ...(source ? { source } : {}), text: (m[3] ?? '').trim(), line };
 }
 
 /**
