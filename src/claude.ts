@@ -88,9 +88,12 @@ export function claudeMateTemplate(template: string[], settingsFile: string, pro
   return [cmd, '--name', MATE_NAME, '--settings', settingsFile, '--append-system-prompt-file', promptFile, ...args];
 }
 
-/** Mate's settings: accept messages from crew members, and the supervision hooks (supervise.ts). */
-export function mateSettings(): Record<string, unknown> {
-  return { crossSessionInbound: 'accept', statusLine: statusLine(), hooks: mateHooks() };
+/**
+ * Mate's settings: accept messages from crew members, and the supervision hooks (supervise.ts). `window` keeps the user's own
+ * autoCompactWindow from compacting the lead before it rotates (rotate.ts claudeWindow); null leaves the user's setting.
+ */
+export function mateSettings(window: number | null = null): Record<string, unknown> {
+  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(window ? { autoCompactWindow: window } : {}), hooks: mateHooks() };
 }
 
 /** mate's status line: it keeps Claude Code's usage reading for the quota-aware pick (quota.ts), then shows the user's own. */

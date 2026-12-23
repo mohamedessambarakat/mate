@@ -30,7 +30,7 @@ import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend, typeInto } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
 import { controlRefusal, identity, recordLeadSession } from './session.ts';
-import { newLauncher, requestRotation, ROTATED_NOTE, takeRotation } from './rotate.ts';
+import { newLauncher, recordLeadWindow, requestRotation, ROTATED_NOTE, takeRotation } from './rotate.ts';
 import { autoArm, turnEndGuard, type HookPayload } from './supervise.ts';
 import { ackWakes, describeDrain, drainWakes, readQueue } from './wakes.ts';
 import { listChecks, registerCheck, removeCheck, supervisionNeed, watchCycle, watcherHealthy } from './watch.ts';
@@ -280,7 +280,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     // Claude Code's status line in mate's sessions: keep the usage reading, then print the user's own status line, if any.
     const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
     try {
-      recordClaudeUsage(JSON.parse(raw), env);
+      const payload: unknown = JSON.parse(raw);
+      recordClaudeUsage(payload, env);
+      recordLeadWindow(payload, env);
     } catch (err) {
       logHookError(env, `statusline: ${(err as Error).message}`);
     }

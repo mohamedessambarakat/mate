@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { home } from '../src/paths.ts';
-import { clearOrphanRotation, contextTokens, requestRotation, rotateAt, ROTATED_NOTE, rotationStopped, takeRotation } from '../src/rotate.ts';
+import { mateSettings } from '../src/claude.ts';
+import { profileText } from '../src/codex.ts';
+import { claudeWindow, clearOrphanRotation, compactAt, contextTokens, requestRotation, rotateAt, ROTATED_NOTE, rotationStopped, takeRotation } from '../src/rotate.ts';
 import { acquireSessionLock, identity, lockState } from '../src/session.ts';
 import { autoArm, turnEndGuard } from '../src/supervise.ts';
 import { tabEnvArgs } from '../src/squad.ts';
@@ -120,6 +122,45 @@ describe('context rotation', () => {
     }
   });
 
+  it("the lead's compaction stays above the rotation point, and rotation off leaves the user's own setting", () => {
+    for (const at of [10_000, 120_000, 300_000, 700_000]) assert.ok(claudeWindow(at)! - 33_000 >= at + 25_000 && claudeWindow(at)! >= 100_000 && compactAt(at)! > at, String(at));
+    assert.equal(mateSettings(claudeWindow(300_000)).autoCompactWindow, 375_000);
+    assert.ok(!('autoCompactWindow' in mateSettings(claudeWindow(0))));
+    assert.match(profileText({ hooks: {}, compactAt: compactAt(300_000) }), /^model_auto_compact_token_limit = 342000$/m);
+    assert.doesNotMatch(profileText({ hooks: {}, compactAt: compactAt(0) }), /compact/);
+  });
+
+  it('a model with a small context window rotates before it compacts, once the agent has reported the window', async () => {
+    const { dir, env: base } = makeHome();
+    const env = asSession(fast(base));
+    const nudged = async (path: string) => (await turnEndGuard({ session_id: 's1', transcript_path: path }, env)).stderr ?? '';
+    const report = (size: number, more: NodeJS.ProcessEnv = {}) => assert.equal(cli({ ...env, HOME: dir, USERPROFILE: dir, ...more }, ['_statusline'], JSON.stringify({ context_window: { context_window_size: size } })).code, 0);
+    try {
+      acquireSessionLock(env, identity(env));
+      assert.equal(await nudged(transcript(dir, 160_000)), '', 'an unknown window: the configured 300K stands');
+      report(200_000, { MATE_TASK: 'crew-1' });
+      report(200_000, { MATE_LAUNCHER: `${process.pid}:other` });
+      assert.equal(await nudged(transcript(dir, 160_000)), '', "a crew member's window, or another lead's, says nothing about this one");
+      report(200_000);
+      assert.equal(await nudged(transcript(dir, 124_000)), '');
+      assert.match(await nudged(transcript(dir, 126_000)), /at 126K tokens, past the rotation point \(125K\)/);
+      report(1_000_000);
+      assert.equal(await nudged(transcript(dir, 299_000)), '', 'a large window keeps the configured point');
+      assert.match(await nudged(transcript(dir, 301_000)), /rotation point \(300K\)/);
+      const codex = (tokens: number) => {
+        const path = join(dir, 'codex.jsonl');
+        const count = (n: number) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: n }, model_context_window: 258_400 } } });
+        writeFileSync(path, [count(20_000), count(tokens), ''].join('\n'));
+        return path;
+      };
+      rmSync(join(home(env), 'state', 'rotate-nudge.json'));
+      assert.equal(await nudged(codex(183_000)), '');
+      assert.match(await nudged(codex(184_000)), /rotation point \(183K\)/, "Codex's own log says how large its window is");
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it("a requested rotation is marked stopped at its own session's turn end, keeps the lock, and restarts exactly once", async () => {
     const { dir, env: base } = makeHome();
     const env = asSession(fast(base));
@@ -213,6 +254,7 @@ describe('context rotation', () => {
       assert.match(r.err, /starting a fresh session \(context rotation\)/);
       const state = join(home(env), 'state');
       assert.equal(readFileSync(join(state, 'fake-runs'), 'utf8'), 'xx', 'exactly two sessions');
+      assert.equal(JSON.parse(readFileSync(join(state, 'mate-settings.json'), 'utf8')).autoCompactWindow, 375_000, 'compaction, 33K before this window, comes after the rotation point (300K)');
       assert.ok(!readFileSync(join(state, 'prompt-1.md'), 'utf8').includes(ROTATED_NOTE));
       assert.ok(readFileSync(join(state, 'prompt-2.md'), 'utf8').includes(ROTATED_NOTE));
       assert.equal(existsSync(rotatePath(env)), false);

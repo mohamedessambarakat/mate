@@ -64,7 +64,7 @@ const RENAMED_KEYS: Record<string, string> = { amigo: 'lead' };
 const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
 
 /** The smallest autoCompactWindow Claude Code takes. */
-const MIN_CONTEXT_TOKENS = 100_000;
+export const MIN_CONTEXT_TOKENS = 100_000;
 
 /** How a project's work is delivered. */
 export type DeliveryMode = 'no-mistakes' | 'direct-PR' | 'local-only';
