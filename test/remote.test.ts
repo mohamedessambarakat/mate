@@ -349,9 +349,8 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       await pull(w, id, ['running']);
       const bogus = 'a'.repeat(40);
       // The machine's record says done with a head nobody pushed: written the way its own report would have.
-      const file = join(w.satHome, 'state', 'tasks', id, 'task.json');
-      const sat = JSON.parse(readFileSync(file, 'utf8'));
-      writeFileSync(file, JSON.stringify({ ...sat, status: 'done', summary: `PR ${PR_URL}`, pr: PR_URL, prHead: bogus, statusSeen: 99, seen: false }));
+      // Under the record's lock: the crew member's tab may still be writing its pid there.
+      mutateTask(id, () => ({ status: 'done', summary: `PR ${PR_URL}`, pr: PR_URL, prHead: bogus, statusSeen: 99, seen: false }), { ...w.satelliteEnv, MATE_HOME: w.satHome });
       syncRemote(w.env);
       const t = getTask(id, w.env)!;
       assert.equal(t.status, 'blocked');

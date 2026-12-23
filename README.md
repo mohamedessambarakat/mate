@@ -495,7 +495,7 @@ npm test
 
 Tests run the real CLI against a fake agent (`test/fake-agent.mjs`), a fake GitHub CLI (`test/fake-gh.mjs`, found through `MATE_GH`, with a local bare repo as `origin`), a fake tasks-axi and a fake treehouse, in temporary folders, with crew member tabs replaced by detached processes (`MATE_TERMINAL=test`). With `MATE_HOME` in the temp folder, `MATE_CODEX_HOME` must be set too, so a test never touches your real Codex settings.
 
-CI requires Linux and Windows. macOS runs beside them, because hosted macOS runners are often not available: when it really fails on main, the workflow opens an issue ("macOS tests fail on main"), adds to it on every further failure and closes it when macOS passes again. A run that no runner picked up changes nothing. `node --test ".github/*.test.mjs"` checks the CI rules.
+CI requires Linux and Windows. macOS runs only after a merge, on main, because hosted macOS runners are often not available: when it really fails there, the workflow opens an issue ("macOS tests fail on main"), adds to it on every further failure and closes it when macOS passes again. A run that no runner picked up changes nothing. `node --test ".github/*.test.mjs"` checks the CI rules (it needs Ruby, to read the workflow file).
 
 | Folder | What is in it |
 |---|---|

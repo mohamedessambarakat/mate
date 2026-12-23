@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -21,7 +21,6 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       run: ${{ steps.pick.outputs.run }}
       windows: ${{ steps.pick.outputs.windows }}
-      macos: ${{ steps.pick.outputs.macos }}
       lane: ${{ steps.pick.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,33 +31,31 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.sha }}
-          EVENT: ${{ github.event_name }}
         run: |
-          # The oldest supported Node is the slowest job, so it runs in two shards.
-          ubuntu='{"os":"ubuntu-latest","node":"24","shard":"1/1"}'
-          oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/2"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/2"}'
-          every="{\"include\":[$ubuntu,$oldest]}"
-          linux="{\"include\":[$ubuntu]}"
+          # Shard counts come from measured times: a Linux job sets up in about 15 seconds and a Windows job in about 35, and
+          # with 7 Windows shards the slowest test files set the time, so more shards would gain nothing.
+          newest='{"os":"ubuntu-latest","node":"24","shard":"1/2"},{"os":"ubuntu-latest","node":"24","shard":"2/2"}'
+          oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/3"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/3"},{"os":"ubuntu-latest","node":"24.3.0","shard":"3/3"}'
+          every="{\"include\":[$newest,$oldest]}"
+          linux="{\"include\":[$newest]}"
           # A missing, failed, or unexpected classifier result uses the full matrix.
           lane=full
           classifier="$RUNNER_TEMP/classify-ci.mjs"
           if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$BASE:.github/classify-ci.mjs" > "$classifier"; then
             if result=$(node "$classifier"); then
-              case "$result" in skip|linux|nomac|full) lane="$result" ;; esac
+              case "$result" in skip|linux|full) lane="$result" ;; esac
             fi
           fi
           case "$lane" in
-            skip)  run=false; matrix="$linux"; windows=false; macos=false ;;
-            linux) run=true; matrix="$linux"; windows=false; macos=false ;;
-            nomac) run=true; matrix="$every"; windows=true; macos=false ;;
-            full)  run=true; matrix="$every"; windows=true; macos=true ;;
+            skip)  run=false; matrix="$linux"; windows=false ;;
+            linux) run=true; matrix="$linux"; windows=false ;;
+            full)  run=true; matrix="$every"; windows=true ;;
           esac
           {
             echo "lane=$lane"
             echo "run=$run"
             echo "matrix=$matrix"
             echo "windows=$windows"
-            echo "macos=$macos"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -76,10 +73,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - name: Check CI classification and policy rules
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        if: matrix.node == '24' && startsWith(matrix.shard, '1/')
         run: node --test ".github/*.test.mjs"
       - name: Check tested content first
-        if: needs.changes.outputs.lane == 'linux'
+        if: needs.changes.outputs.lane == 'linux' && startsWith(matrix.shard, '1/')
         run: node --test test/brand.test.ts test/readme.test.ts
       - run: npm ci
       - run: npm run typecheck
@@ -97,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/4', '2/4', '3/4', '4/4']
+        shard: ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,19 +105,23 @@ jobs:
       - run: npm ci
       # Node parses runner flags before the file glob in the npm test command.
       - run: node --test --test-shard=${{ matrix.shard }} "test/*.test.ts"
-      - if: matrix.shard == '1/4'
+      - if: startsWith(matrix.shard, '1/')
         run: npm run typecheck
       - name: Install globally and run
-        if: matrix.shard == '1/4'
+        if: startsWith(matrix.shard, '1/')
         shell: bash
         run: |
           npm install -g .
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
 
   macos:
-    # Its own job, outside the required check: hosted macOS runners are often not available. macos-report makes a failure on main visible.
+    # Main only, after the merge: hosted macOS runners are often not available, so no pull request waits for one.
+    # macos-report makes a failure visible.
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: github.event_name == 'push' && needs.changes.outputs.lane == 'full'
+    concurrency:
+      group: macos-main
+      queue: max
     timeout-minutes: 20
     runs-on: macos-latest
     steps:
@@ -140,7 +141,7 @@ jobs:
           MATE_HOME="$RUNNER_TEMP/mate-home" mate help
 
   macos-report:
-    # Main only: one issue stays open while macOS fails there. Nothing needs this job, so no merge waits for it.
+    # One issue stays open while macOS fails on main.
     needs: macos
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -166,15 +167,21 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check Linux and Windows jobs
+        run: node .github/required-ci.mjs
         env:
+          GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
-          RUN: ${{ needs.changes.outputs.run }}
+          LANE: ${{ needs.changes.outputs.lane }}
           TEST: ${{ needs.test.result }}
-          WINDOWS: ${{ needs.changes.outputs.windows }}
-          SHARDS: ${{ needs.windows-shard.result }}
-        run: |
-          expect() { if [ "$1" = true ]; then echo success; else echo skipped; fi; }
-          echo "changes=$CHANGES test=$TEST windows=$SHARDS"
-          test "$CHANGES" = success && test "$TEST" = "$(expect "$RUN")" && test "$SHARDS" = "$(expect "$WINDOWS")"
+          WINDOWS: ${{ needs.windows-shard.result }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}

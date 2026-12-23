@@ -86,8 +86,8 @@ describe('remote crew members: review fixes', () => {
       git(w.repo, 'add', '.');
       git(w.repo, 'commit', '-q', '-m', 'feat: later');
       const head = git(w.repo, 'rev-parse', 'HEAD').trim();
-      const file = join(w.satHome, 'state', 'tasks', id, 'task.json');
-      const report = (seen: number) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'done', summary: `PR ${PR_URL}`, pr: PR_URL, prHead: head, statusSeen: seen }));
+      // Under the record's lock: the crew member's tab may still be writing its pid there.
+      const report = (seen: number) => mutateTask(id, () => ({ status: 'done', summary: `PR ${PR_URL}`, pr: PR_URL, prHead: head, statusSeen: seen }), { ...w.satelliteEnv, MATE_HOME: w.satHome });
       report(10);
       syncRemote(w.env);
       assert.equal(getTask(id, w.env)!.status, 'blocked');
