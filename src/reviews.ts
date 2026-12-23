@@ -8,9 +8,20 @@ import { assertEvidence } from './evidence.ts';
 import { riskyChanges } from './risky.ts';
 import { briefFile, listTasks, requireTask, type Task } from './tasks.ts';
 
+/** The look-only verdict, as a reviewer writes it. It can stand in for a person using the app, so it names what was opened and seen. */
+export const LOOK_VERDICT = 'PASS - LOOK - opened <page>, screenshot <image file>';
+const LOOK_EVIDENCE = /^PASS - LOOK - opened \S.*, screenshot \S.*\.(?:png|jpe?g|webp)\b/i;
+
+/** Why a reviewer's note cannot be taken as it is, or null. */
+export const lookProblem = (t: Task, note: string): string | null =>
+  roleOf(t) === 'reviewer' && /^PASS - LOOK\b/i.test(note) && !LOOK_EVIDENCE.test(note)
+    ? `a look-only verdict names the page you opened and the screenshot you took: ${LOOK_VERDICT}. If you could not open it, use PASS - UI - <evidence>`
+    : null;
+
 export function reviewResult(t: Task, note: string): Task['reviewVerdict'] {
   if (t.role === 'enduser') return /^PASS - \S/.test(note) ? 'pass' : 'fail';
   if (/^PASS - UI - \S/.test(note)) return 'ui';
+  if (LOOK_EVIDENCE.test(note)) return 'look';
   return /^PASS - INTERNAL - \S/.test(note) ? 'internal' : 'fail';
 }
 
@@ -20,7 +31,7 @@ const uiPath = /(?:^|\/)(?:components|screens|views|pages|styles|templates|ui)\/
 export const docsOnly = (paths: readonly string[]): boolean =>
   paths.length > 0 && paths.every(p => p === 'README.md' || (/^docs\/.+\.(?:md|png|jpe?g|svg)$/i.test(p) && p !== 'docs/FEATURE-MAP.md'));
 
-/** Whether the change touches the user interface by its paths, so an enduser review is needed whatever the code reviewer says. */
+/** Whether the change touches the user interface by its paths, whatever the code reviewer says. */
 export const touchesUi = (paths: readonly string[]): boolean => paths.some((p) => uiPath.test(p));
 
 /** High-impact work gets a full review whenever its code changed, never one of only the difference. */
@@ -63,25 +74,43 @@ type Same = (reviewed: string, head: string) => boolean;
 
 /**
  * The review of this role that counts for `head`: the latest one of that commit or of another commit with the same change.
- * A review of only a difference counts together with the review it builds on. `ui` says whether any of them saw user-facing work.
+ * A review of only a difference counts together with the review it builds on. `ui` and `look` say whether any of them gave
+ * that verdict.
  */
-export function standingReview(reviews: readonly Task[], role: string, head: string, same: Same, high = false): { review?: Task; verdict?: Task['reviewVerdict']; ui: boolean; why?: string } {
+export function standingReview(reviews: readonly Task[], role: string, head: string, same: Same, high = false): { review?: Task; verdict?: Task['reviewVerdict']; ui: boolean; look: boolean; why?: string } {
   const mine = reviews.filter((r) => roleOf(r) === role && r.reviewHead);
   const review = mine.filter((r) => same(r.reviewHead!, head)).at(-1);
-  if (!review) return { ui: false };
+  if (!review) return { ui: false, look: false };
   const verdict = verdictOf(review) ?? 'fail';
   let ui = verdict === 'ui';
+  let look = verdict === 'look';
   const seen = new Set<Task>();
   for (let r: Task | undefined = review; r?.reviewSince; ) {
     seen.add(r);
-    if (high) return { review, verdict: 'fail', ui, why: `${review.id} checked only what changed since ${r.reviewSince.slice(0, 12)}, and high-impact work needs a full review` };
+    if (high) return { review, verdict: 'fail', ui, look, why: `${review.id} checked only what changed since ${r.reviewSince.slice(0, 12)}, and high-impact work needs a full review` };
     const since: string = r.reviewSince;
     const before: Task | undefined = mine.filter((x) => x.reviewHead === since && !seen.has(x) && verdictOf(x)).at(-1);
-    if (!before) return { review, verdict: 'fail', ui, why: `${review.id} checked only what changed since ${since.slice(0, 12)}, which has no completed review` };
+    if (!before) return { review, verdict: 'fail', ui, look, why: `${review.id} checked only what changed since ${since.slice(0, 12)}, which has no completed review` };
     if (verdictOf(before) === 'ui') ui = true;
+    if (verdictOf(before) === 'look') look = true;
     r = before;
   }
-  return { review, verdict, ui };
+  return { review, verdict, ui, look };
+}
+
+/**
+ * Whether the change itself needs an enduser review; undefined while only the code review can tell. User-facing work needs one, unless
+ * the reviewer says only the look or wording changed and the build is marked low risk everywhere. `paths` is null when git cannot list
+ * them. Any doubt is a yes. A check of the user's, or an enduser review of this commit, asks for one on its own (see the callers).
+ */
+export function needsEnduser(t: Task, reviews: readonly Task[], code: ReturnType<typeof standingReview>, paths: readonly string[] | null, env: NodeJS.ProcessEnv): boolean | undefined {
+  if (code.ui) return true;
+  if (!code.look && !touchesUi(paths ?? [])) return false;
+  const low = paths && t.risk === 'low' && (t.verification?.risk ?? 'low') === 'low' && !highRisk(t, paths, env);
+  // What an enduser review found, at any commit, only another one can clear.
+  if (!low || reviews.some((r) => roleOf(r) === 'enduser' && r.findings)) return true;
+  if (code.verdict === 'look') return false;
+  return code.verdict === 'internal' ? true : undefined;
 }
 
 /**
@@ -104,7 +133,7 @@ export function reviewBrief(t: Task, role: string, head: string, env: NodeJS.Pro
           ? `${last.id} already reviewed commit ${since}. Check what changed since then, and what that could break:\n\`${differenceCommand(t, since, head)}\``
           : `${last.id} reviewed the earlier commit ${last.reviewHead}. The whole change needs a full review again.`,
         ...(found.length ? [`Confirm that each of these findings is fixed:\n${found.map((r) => `- ${r.id}: ${r.findings}`).join('\n')}`] : []),
-        `Your verdict is about the whole change at ${head}: pass it only when nothing found earlier is still open${role === 'reviewer' ? ', and say UI when any part of the change is user-facing, not only this difference' : ''}.`,
+        `Your verdict is about the whole change at ${head}: pass it only when nothing found earlier is still open${role === 'reviewer' ? ', and choose UI, LOOK or INTERNAL for the whole change, not only this difference' : ''}.`,
       ].join('\n'),
     );
   }
@@ -149,15 +178,16 @@ export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, pa
   const owes = owedChecks(t, head, env, tip);
   const asked = (role: CheckRole): boolean => owes.owed.some((o) => o.role === role && !tooLate(o, code.review ?? enduser.review));
   const exempt = !asked('reviewer') && !code.review && (!enduser.review || asked('enduser')) && docsOnly(paths) && (!history.length || docsOnly(history)) && t.risk !== 'high' && t.risk !== 'irreversible';
-  if (!exempt && code.verdict !== 'internal' && code.verdict !== 'ui') {
-    throw new Error(`Missing or unsuccessful independent review at ${head}${code.why ? ` (${code.why})` : ''}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS - UI or PASS - INTERNAL with evidence.`);
+  if (!exempt && !['internal', 'look', 'ui'].includes(code.verdict ?? '')) {
+    throw new Error(`Missing or unsuccessful independent review at ${head}${code.why ? ` (${code.why})` : ''}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS - UI, PASS - LOOK or PASS - INTERNAL with evidence.`);
   }
-  if ((code.ui || enduser.review || touchesUi(paths) || asked('enduser')) && enduser.verdict !== 'pass') {
+  const current = requireTask(t.id, env);
+  const facing = needsEnduser({ ...t, verification: current.verification }, reviews, code, paths, env) !== false;
+  if ((facing || enduser.review || asked('enduser')) && enduser.verdict !== 'pass') {
     const wanted = owes.owed.filter((o) => o.role === 'enduser').map((o) => o.check.id);
     throw new Error(`A passing enduser review is required at ${head}${enduser.why ? ` (${enduser.why})` : ''}${wanted.length ? ` (it also answers ${wanted.join(', ')})` : ''}. Run mate spawn --review ${t.id} --role enduser.`);
   }
   assertEvidence(t, head, env, approved, same);
-  const current = requireTask(t.id, env);
   checkFeatureEvidence(current, head, paths, env);
   const open = openChecks(current, owes, { ...(code.review ? { reviewer: code.review } : {}), ...(enduser.review ? { enduser: enduser.review } : {}) });
   notes.push(...open.notes);

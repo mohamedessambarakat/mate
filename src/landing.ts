@@ -13,7 +13,7 @@ import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
 import { defaultBranch } from './projects.ts';
 import { parsePrUrl, prBindingProblem } from './pr.ts';
-import { assertReviewed, reviewResult } from './reviews.ts';
+import { assertReviewed, lookProblem, reviewResult } from './reviews.ts';
 import { requireTask, targetHead, type Task } from './tasks.ts';
 
 /** How long a fetch the gates make may take before they decide on the refs they already have. */
@@ -121,6 +121,8 @@ function readDone(t: Task, note: string, peek: PrPeek | undefined, env: NodeJS.P
     // A reviewer with its own checkout answers for the commit it was given, wherever the build is by now: the merge gate decides what that covers.
     const checkout = t.leased ? { ...t, prHead: t.reviewHead } : parent;
     if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
+    const problem = lookProblem(t, note);
+    if (problem) throw new Error(`done refused: ${problem}. Then report done again.`);
     const answers = takeAnswers(t, parent, note, env);
     return { reviewVerdict: reviewResult(t, note), findings: /^FAIL\b/.test(note) ? note : undefined, ...(Object.keys(answers).length ? { answers } : {}) };
   }

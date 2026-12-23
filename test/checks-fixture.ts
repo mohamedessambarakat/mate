@@ -59,7 +59,7 @@ export function shop(t: { after(fn: () => void): void }, mode = 'local-only') {
         const head = put(worktree, work);
         const patch = acceptDone(requireTask(id, env), `ready in branch fix/${id}`, undefined, env);
         assert.equal(patch.localDoneHead, head);
-        mutateTask(id, () => ({ ...patch, status: 'done', verification: { head, risk: 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }), env);
+        mutateTask(id, () => ({ ...patch, status: 'done', verification: { head, risk: more.risk ?? 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }), env);
         return head;
       },
       head: () => requireTask(id, env).localDoneHead as string,

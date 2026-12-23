@@ -71,6 +71,57 @@ describe('the handoff of a no-mistakes build', () => {
     }
   });
 
+  it('holds the enduser review of a low-risk interface change until the code review calls it user-facing', async () => {
+    const LOOK = 'PASS - LOOK - opened /cart, screenshot cart.png';
+    const cases = [
+      { verdict: 'PASS - UI - adds a button', roles: ['enduser', 'reviewer'] },
+      { verdict: 'PASS - INTERNAL - renames a prop', roles: ['enduser', 'reviewer'] },
+      { verdict: LOOK, roles: ['reviewer'] },
+    ];
+    for (const { verdict, roles } of cases) {
+      const b = await handoffBuild({}, ['--risk', 'low']);
+      try {
+        b.handoff({ 'src/App.tsx': 'export {};\n' });
+        b.look();
+        b.look();
+        assert.deepEqual(b.reviews().map((r) => r.role), ['reviewer'], 'only the code review at first');
+        b.verdict(b.review(), verdict);
+        b.look();
+        assert.deepEqual(b.reviews().map((r) => r.role).sort(), roles, verdict);
+      } finally {
+        b.end();
+      }
+    }
+  });
+
+  it('starts both reviews at once for an interface change of normal risk, or of low risk on a risky path', async () => {
+    const cases: [string, Record<string, string>][] = [
+      ['normal', { 'src/App.tsx': 'export {};\n' }],
+      ['low', { 'src/App.tsx': 'export {};\n', 'vercel.json': '{}\n' }],
+    ];
+    for (const [risk, files] of cases) {
+      const b = await handoffBuild({}, ['--risk', risk]);
+      try {
+        b.handoff(files);
+        b.look();
+        assert.deepEqual(b.reviews().map((r) => r.role).sort(), ['enduser', 'reviewer'], risk);
+      } finally {
+        b.end();
+      }
+    }
+  });
+
+  it('does not wait for a code review that is not coming: documentation under an interface folder', async () => {
+    const b = await handoffBuild({}, ['--risk', 'low']);
+    try {
+      b.handoff({ 'docs/pages/a.md': 'words\n' });
+      b.look();
+      assert.deepEqual(b.reviews().map((r) => r.role), ['enduser']);
+    } finally {
+      b.end();
+    }
+  });
+
   it('refuses a handoff with uncommitted work, which neither check would see', async () => {
     const b = await handoffBuild();
     try {

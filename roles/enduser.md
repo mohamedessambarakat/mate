@@ -1,5 +1,5 @@
 ---
-description: uses the running app like a real person and tries to break it - run as spawn --review <build> --role enduser before a user-facing feature merges
+description: uses the running app like a real person and tries to break it - run as spawn --review <build> --role enduser before a new or changed flow, form, navigation or other user-facing feature merges
 category: normal
 skills: agent-browser
 ---
