@@ -43,6 +43,7 @@ import { updateMate } from './update.ts';
 import { migrateHome } from './migrate.ts';
 import { queueMessage } from './codex.ts';
 import { runSetup } from './setup.ts';
+import { modelsText, undoModels, updateModels } from './models.ts';
 
 export const HELP = `mate: your right hand. Runs the crew.
 
@@ -129,6 +130,8 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate complete <survey id> (--none | <held item id>...)
                                                     attest a survey's open user calls (or none), so close may tear it down
   mate dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
+  mate models [update | undo]                      your lead's and crew's models and what is newer; update proves each newer model with one tiny
+                                                    live call, then saves it; undo puts back what the last update changed
   mate notify (decision | failed | pr) <text>      one line to the user's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
   mate capacity                                    lanes in use, open lanes and host headroom, and project caps
   mate away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
@@ -140,7 +143,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -322,7 +325,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (isSatellite(env) && (timingWrite || !['report', 'preflight', 'help', '--version', 'status', 'timing'].includes(cmd))) {
     throw new Error(`This is a satellite home of another machine's mate: its crew members are started, watched and closed from there, so "${cmd || 'mate'}" does not run here. (mate report and mate status do.)`);
   }
-  const managing = timingWrite || MANAGING.has(cmd);
+  // mate models only reads; with a word after it, it writes config.json.
+  const managing = timingWrite || MANAGING.has(cmd) || (cmd === 'models' && rest.length > 0);
   const crew = bare || managing ? crewMember(env) : null;
   if (crew) {
     throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only mate can ${bare ? 'start a session' : cmd}. Report back with mate report instead.`);
@@ -752,6 +756,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'dispatch':
     case 'capacity':
       return await planCommand(cmd, rest, env, out);
+
+    case 'models': {
+      const [action, ...extra] = parse(rest, {}).positionals;
+      if (extra.length || (action && action !== 'update' && action !== 'undo')) throw new Error('models takes nothing, update or undo (see mate help)');
+      if (!action) {
+        out(modelsText(env));
+        return 0;
+      }
+      const r = action === 'undo' ? undoModels(env) : await updateModels(env);
+      out(r.text);
+      return r.ok ? 0 : 1;
+    }
 
     case 'away': {
       const { values, positionals } = parse(rest, { words: { type: 'string' }, 'words-file': { type: 'string' }, 'expected-return': { type: 'string' } });

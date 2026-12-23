@@ -77,6 +77,30 @@ mate picks the project, writes the instructions (your own words under `## Intent
 
 Set `lead` to a Codex profile (`"lead": { "agent": "codex", "model": "<model>", "effort": "high" }`, or answer so in `mate setup`). mate then writes the contract and hooks into a Codex profile, `$CODEX_HOME/mate-lead.config.toml` (default `~/.codex`), and starts Codex with it. Each wake from the watcher reaches the lead through Codex's own queue (`codex queue`), which wakes an idle session and leaves anything you are typing alone; only if that fails is it typed into the lead's herdr-app tab with `hc send`. Everything else works as it does on Claude Code.
 
+### Newer models
+
+When a new model comes out, ask mate to update the models, or run it yourself:
+
+```sh
+mate models          # your models and what is newer (reads local files only, no model call)
+mate models update   # tries each new model, saves the ones that work
+mate models undo     # puts back what the last update changed
+```
+
+```
+  lead     claude-opus-5-5  ->  opus (now 5.6)   effort: medium, kept
+  simple   haiku            up to date
+  hard     gpt-6.1-sol      ->  gpt-6.2-sol      effort: medium, kept
+```
+
+- **Same family only.** A model moves to a newer version of itself, never to another family. The lead and every category are covered; `effort` and `bestFor` stay. When a newer Codex model does not take your effort, it gets the nearest lower one it takes, and the output says so.
+- **Claude Code.** A full name such as `claude-opus-5-5` becomes its alias, `opus`, which follows the newest version by itself (`opus[1m]` keeps its suffix). Only a live call shows which version an alias means, so `mate models` alone does not name it. An old Claude Code, another provider or an `ANTHROPIC_DEFAULT_OPUS_MODEL` variable can make an alias mean an older version: update then keeps your model and says why.
+- **Codex.** The newest visible model of the family in Codex's own list (`$CODEX_HOME/models_cache.json`), which Codex refreshes when it runs. If the list is missing, unreadable or a week old, mate says so and leaves the Codex models alone.
+- **One tiny call per new model** proves it works on your account, without hooks, tools or a project folder. It counts toward your usage like any other call. A model that does not answer stays as it was, with the reason; the others still update.
+- **Lock a model** with `"locked": true` beside it in `config.json`.
+- mate mentions a newer model once, at the start of a session. A new lead model starts with the next session; crew members already running keep theirs.
+- Agents other than Claude Code and Codex are shown as not checked. A remote machine's own mate config is not covered: change it on that machine.
+
 ### Remote crew members
 
 A crew member can run on another machine that hc reaches (`hc machine ls`), such as an always-on Mac mini. mate stays on this machine and in charge; the other machine runs its own mate as a **satellite**.
@@ -252,6 +276,8 @@ mate: your right hand. Runs the crew.
   mate complete <survey id> (--none | <held item id>...)
                                                     attest a survey's open user calls (or none), so close may tear it down
   mate dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
+  mate models [update | undo]                      your lead's and crew's models and what is newer; update proves each newer model with one tiny
+                                                    live call, then saves it; undo puts back what the last update changed
   mate notify (decision | failed | pr) <text>      one line to the user's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
   mate capacity                                    lanes in use, open lanes and host headroom, and project caps
   mate away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
@@ -329,6 +355,7 @@ Everything you can tune is in one file, `~/.mate/config/config.json`. `mate setu
 | `memoryDir` | The folder of your own agent memory, where `/remember` saves your preferences. Empty: none. `mate setup` offers the folder Claude Code is set to use. |
 | `lead` | Agent, model and effort of the session you talk to (`agent:model:effort` in `mate setup`). Claude Code takes the efforts `low`, `medium`, `high`, `xhigh` and `max`; Codex takes those and `ultra`. Left out: your CLI's own defaults. Keep `--model` and `--effort` out of the agent's command in `agents`: they belong here and in `categories`. Only an agent whose entry has a `lead` command can lead (Claude Code and Codex). |
 | `categories` | The models for `simple`, `normal`, `hard` and `premium` work. mate picks the category from `when`, then a model from `bestFor`; when several fit equally, the spawn takes the one whose agent has the most usage left. Say "do this as premium" to choose yourself. `agent` is a name in `agents`; `effort` is checked against that agent's list above. Left out: every crew member uses the default agent. |
+| `locked` | `true` beside a `model` (in `lead` or in a category's entry) keeps exactly that model: `mate models update` leaves it alone. |
 | `agents`, `defaultAgent` | How each agent CLI is started: see [Agents](#agents). |
 | `memberMb`, `reserveMb`, `rotateAtTokens`, `memberContextTokens` | Memory and context limits: see [Agents](#agents). |
 | `laneCapacity` | How many crew members run at once: `{ "cap": 4, "admitSpawns": true }`, or `"cap": "auto"` to measure memory, CPU and disk (with `maxLanes` as a ceiling). Also `minAvailGb`, `minDiskGb`, `maxLoad1` and `reserveFlags` (`[{ "path": "~/busy", "label": "rendering" }]`: nothing starts while that file exists). Without `admitSpawns` it only reports (`mate capacity`). |
