@@ -275,7 +275,7 @@ export function owedChecks(t: Task, head: string, env: NodeJS.ProcessEnv, tip: s
     else if (own.paths.some((p) => files.includes(p))) {
       const before = files.map((f) => text(repo, own.base, f)).find((b) => b?.includes(check.at!.name));
       const file = before && locate(repo, head, check);
-      if (before && !file) broken.push(`${check.id} ("${check.says}"): "${check.at!.name}" is no longer in ${check.at!.file}, nor in one other file`);
+      if (before && !file) broken.push(`${check.id} ("${check.says}"): "${check.at!.name}" is gone from ${check.at!.file} and was not simply moved`);
       else if (before && file && switchedOff(check, text(repo, head, file)!) && !switchedOff(check, before)) broken.push(`${check.id} ("${check.says}"): "${check.at!.name}" is switched off in ${file}`);
       else if (before) why = `this build changes ${files.find((f) => own.paths.includes(f))}${file !== check.at!.file ? ` and moves it to ${file}` : ''}`;
     }
