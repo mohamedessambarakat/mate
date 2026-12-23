@@ -61,8 +61,8 @@ it('runs every shard of Node 24, Node 24.3.0 and Windows for a source change or 
     assert.deepEqual([picked.lane, picked.run, picked.windows], ['full', 'true', 'true'], String(classifier));
     assertWhole(linuxShards(picked, '24'), 'Node 24');
     assertWhole(linuxShards(picked, '24.3.0'), 'Node 24.3.0');
+    assertWhole(value(jobs['windows-shard'].strategy.matrix, { needs: { changes: { outputs: picked } } }).shard, 'Windows');
   }
-  assertWhole(jobs['windows-shard'].strategy.matrix.shard, 'Windows');
 });
 
 it('runs the whole suite on Node 24 alone for a text change, and nothing for a docs change', () => {
@@ -109,11 +109,28 @@ it('keeps the run of every push to main, and only the newest run of a pull reque
 it('passes the required check only when every Linux and Windows job that should run passed', () => {
   assert.deepEqual([...jobs.required.needs].sort(), ['changes', 'test', 'windows-shard']);
   assert.equal(jobs.required.if, 'always()');
-  const required = (env) => bash(script('required'), { env: { ...process.env, CHANGES: 'success', RUN: 'true', TEST: 'success', WINDOWS: 'true', SHARDS: 'success', ...env } }).status === 0;
-  assert.equal(required({}), true);
-  assert.equal(required({ WINDOWS: 'false', SHARDS: 'skipped' }), true);
-  assert.equal(required({ RUN: 'false', TEST: 'skipped', WINDOWS: 'false', SHARDS: 'skipped' }), true);
-  for (const name of ['CHANGES', 'TEST', 'SHARDS']) {
-    for (const result of ['failure', 'cancelled', 'skipped', '']) assert.equal(required({ [name]: result }), false, `${name}=${result}`);
+  const { matrix: every, windows_matrix } = pick("console.log('full')");
+  const { matrix: newest } = pick("console.log('linux')");
+  const full = { CHANGES: 'success', LANE: 'full', TEST: 'success', LINUX_MATRIX: every, WINDOWS: 'success', WINDOWS_MATRIX: windows_matrix };
+  const linux = { ...full, LANE: 'linux', LINUX_MATRIX: newest, WINDOWS: 'skipped' };
+  const skip = { ...linux, LANE: 'skip', TEST: 'skipped' };
+  assert.deepEqual(Object.keys(jobs.required.steps[0].env).sort(), Object.keys(full).sort());
+  const required = (env) => bash(script('required'), { env: { ...process.env, ...env } }).status === 0;
+  for (const env of [full, linux, skip]) {
+    assert.equal(required(env), true, env.LANE);
+    for (const name of ['CHANGES', 'TEST', 'WINDOWS']) {
+      for (const result of ['failure', 'cancelled', 'skipped', 'success', '']) assert.equal(required({ ...env, [name]: result }), result === env[name], `${env.LANE}: ${name}=${result}`);
+    }
   }
+  for (const LANE of ['', 'nomac']) for (const env of [full, skip]) assert.equal(required({ ...env, LANE }), false, `lane ${LANE}`);
+  // A shard that never ran leaves the job's result at success, so each one is taken out in turn.
+  const without = (list, i) => list.filter((_, at) => at !== i);
+  const { include } = JSON.parse(every);
+  include.forEach((entry, i) => assert.equal(required({ ...full, LINUX_MATRIX: JSON.stringify({ include: without(include, i) }) }), false, `no Node ${entry.node} ${entry.shard}`));
+  const { shard } = JSON.parse(windows_matrix);
+  shard.forEach((name, i) => assert.equal(required({ ...full, WINDOWS_MATRIX: JSON.stringify({ shard: without(shard, i) }) }), false, `no Windows ${name}`));
+  assert.equal(required({ ...full, WINDOWS_MATRIX: JSON.stringify({ shard: [...without(shard, 1), shard[0]] }) }), false, 'one shard twice, another missing');
+  for (const broken of ['', '{}', '{"shard":[]}']) assert.equal(required({ ...full, WINDOWS_MATRIX: broken }), false, `Windows matrix ${broken}`);
+  for (const broken of ['', '{}', '{"include":[]}']) for (const env of [full, linux]) assert.equal(required({ ...env, LINUX_MATRIX: broken }), false, `${env.LANE}: Linux matrix ${broken}`);
+  assert.equal(required({ ...full, LINUX_MATRIX: newest }), false, 'no Node 24.3.0');
 });
