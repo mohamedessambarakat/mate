@@ -43,6 +43,7 @@ import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERM
 import { processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
+import { updateTestSetup } from './testsetup.ts';
 import {
   FINISHED,
   HEARTBEAT_MS,
@@ -563,6 +564,8 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
         throw err;
       }
     }
+    // The worktree lease fetched origin's default branch, so this reads the project's files as they are now.
+    if (task.mode === 'no-mistakes' && project) for (const line of updateTestSetup(project, env)) text += `\n${line}`;
     saveTask(task, env);
     if (task.requestTiming) {
       try {

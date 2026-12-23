@@ -9,3 +9,4 @@ These test files give focused feedback before opening a PR. The regular test sui
 | Model updates | src/models.ts, src/model-probe.ts, src/settings.ts, src/setup.ts, src/digest.ts | test/models.test.ts | |
 | Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
 | Overlapping checks | src/overlap.ts, src/carry.ts | test/overlap-handoff.test.ts, test/overlap-return.test.ts, test/overlap-deliver.test.ts, test/carry.test.ts | |
+| Test setup for the pipeline | src/detect.ts, src/nmconfig.ts, src/testsetup.ts | test/test-setup.test.ts | |
