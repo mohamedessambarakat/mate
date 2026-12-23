@@ -66,8 +66,9 @@ const storePath = (env: NodeJS.ProcessEnv): string => join(dataDir(env), 'checks
 
 const readStore = (env: NodeJS.ProcessEnv): Store => readJson<Store>(storePath(env), {});
 
-/** A project's checks, removed ones included. */
-export const loadChecks = (project: string, env: NodeJS.ProcessEnv): Check[] => readStore(env)[project] ?? changeChecks(project, env, (checks) => checks);
+/** A project's checks, removed ones included. A crew member's process only reads: it never writes the records. */
+export const loadChecks = (project: string, env: NodeJS.ProcessEnv): Check[] =>
+  readStore(env)[project] ?? (env.MATE_TASK === undefined ? changeChecks(project, env, (checks) => checks) : migrate(project, env));
 
 export const liveChecks = (project: string, env: NodeJS.ProcessEnv): Check[] => loadChecks(project, env).filter((c) => c.state !== 'removed');
 

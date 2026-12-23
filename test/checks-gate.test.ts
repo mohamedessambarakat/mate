@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { loadChecks } from '../src/checks.ts';
+import { loadChecks, settleChecks } from '../src/checks.ts';
 import { mutateTask, saveTask } from '../src/tasks.ts';
 import { CENTS, FIXED, GOOD_TEST, provenTotal, shop, TEST, WRONG, type Shop } from './checks-fixture.ts';
 import { git } from './helpers.ts';
@@ -70,6 +70,15 @@ describe('a check needs a proof before it counts', () => {
     assert.throws(() => b.review(b.proof(first(s), elsewhere)), /not an earlier commit of this build/);
     b.review(b.proof(first(s), wrong));
     b.merge();
+  });
+
+  it('a build merged on GitHub without the proof leaves its check waiting, and says so', (t) => {
+    const s = shop(t);
+    const { b, id } = wrongThenFixed(s);
+    const merged = { ...b.task(), merge: { head: b.head(), at: '', authority: 'forge' as const, how: 'merged on GitHub' } };
+    assert.match(settleChecks(merged, b.head(), [], s.env).join(), new RegExp(`${id} was never proven.*--same-as ${id}`));
+    assert.deepEqual([s.check(id)!.state, s.check(id)!.build], ['waiting', undefined]);
+    assert.match(s.list(), /NOBODY makes it real/);
   });
 
   it('a browser check is proven and later followed by the enduser review', (t) => {

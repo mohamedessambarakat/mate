@@ -3,6 +3,7 @@ import { recordGreenChecks } from './timing.ts';
 import { riskyChanges, riskyKinds, riskyRefusal, type PreApproval } from './risky.ts';
 import { productionRefusal, standingApprovals } from './preapproval.ts';
 import { awayMergeRefusal, userAway } from './away.ts';
+import { changeComparer } from './carry.ts';
 import { settleChecks } from './checks.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
@@ -287,7 +288,8 @@ function forgeMerged(id: string, url: string, view: PrView, env: NodeJS.ProcessE
   if (!t.merge && view.headRefName !== t.branch) throw new Error(`refusing to record ${url} as the merge of ${id}: its head branch is ${view.headRefName}, not this task's branch ${t.branch}`);
   const out: string[] = [];
   if (!t.merge) {
-    out.push(...record(id, { url, head: view.headRefOid, ...(view.baseRefOid ? { base: view.baseRefOid } : {}), at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, reviewsOf(t, env).filter((r) => r.reviewHead === view.headRefOid && verdictOf(r) && verdictOf(r) !== 'fail'), env));
+    const same = changeComparer(t, view.baseRefOid || undefined);
+    out.push(...record(id, { url, head: view.headRefOid, ...(view.baseRefOid ? { base: view.baseRefOid } : {}), at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, reviewsOf(t, env).filter((r) => r.reviewHead && same(r.reviewHead, view.headRefOid) && verdictOf(r) && verdictOf(r) !== 'fail'), env));
     mutateTask(id, () => ({ prHead: view.headRefOid }), env);
   }
   return [...out, ...afterMerge(id, env)];

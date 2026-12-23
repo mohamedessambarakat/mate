@@ -25,7 +25,7 @@ mate checks shop add --build <id> --kind test --says "Cart totals are rounded to
 
 - `--says` is your own plain sentence about what must hold. Never the user's raw message, a name, customer data or a secret.
 - `--how` holds the steps and what must be seen (needed for `browser`), or what a good answer looks like.
-- `--build` is the open build that fixes it. Add the check before the build has fixed it, so the wrong version is still a commit. mate tells the build what to add; send the correction itself with `mate send` as usual.
+- `--build` is the open build that fixes it. Add the check before the build has fixed it, so the wrong version is still a commit. mate tells the build what to add; send the correction itself with `mate send` as usual. While a no-mistakes run owns the branch, `validation-supervision.md` says how a correction gets in.
 - **Already merged?** Start the fix first (`mate spawn --type fix`), then add the check with `--build <fix> --from <the merged build>`. A test, lint rule or browser check with no build is refused, because nobody would make it real. A question holds at once and needs none.
 - When mate says it reads like another check, compare them. The same problem: `--same-as <check>` (it is widened, and `--build` makes this build strengthen and prove it again, because it did not catch this). Another problem: `--different`.
 - Two builds that read alike without a check: the same problem on both makes it a check, with `--from` for each.

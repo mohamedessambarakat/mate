@@ -131,6 +131,8 @@ describe('the user stays in control', () => {
       assert.match(r.err, /only mate can checks/);
     }
     assert.equal(readFileSync(join(s.env.MATE_HOME as string, 'data', 'checks.json'), 'utf8'), before);
+    assert.deepEqual(loadChecks('unseen', { ...s.env, MATE_TASK: 'first' }), []);
+    assert.equal(readFileSync(join(s.env.MATE_HOME as string, 'data', 'checks.json'), 'utf8'), before, 'not even by reading');
   });
 });
 
