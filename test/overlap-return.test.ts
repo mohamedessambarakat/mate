@@ -2,11 +2,85 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { handoffHead } from '../src/landing.ts';
 import { reportStatus } from '../src/report.ts';
 import { mutateTask, saveTask } from '../src/tasks.ts';
-import { cli, waitFor } from './helpers.ts';
-import { handoffBuild } from './overlap-fixture.ts';
+import { cli, git, waitFor } from './helpers.ts';
+import { handoffBuild, type HandoffBuild } from './overlap-fixture.ts';
 import { BRIEF } from './safety-fixture.ts';
+
+/** The environment in which no-mistakes says the last run of the build's branch was stopped with `head` as its own head. */
+const stoppedAt = (b: HandoffBuild, head: string): NodeJS.ProcessEnv => ({ ...b.env, FAKE_NM_RUN: `${b.branch}|`, FAKE_NM_RUN_STATUS: 'cancelled', FAKE_NM_OUTCOME: 'cancelled', FAKE_NM_HEAD: head });
+const headOf = (b: HandoffBuild): string => git(b.worktree, 'rev-parse', 'HEAD').trim();
+const contains = (b: HandoffBuild, commit: string): boolean => git(b.worktree, 'rev-list', 'HEAD').split('\n').includes(commit);
+
+describe('a fix that leaves out what the stopped run committed', () => {
+  for (const pushed of [false, true]) {
+    it(`is refused with the way back when the pipeline had ${pushed ? 'pushed its commit' : 'not pushed its commit yet'}, and accepted after it`, async () => {
+      const b = await handoffBuild();
+      try {
+        const first = b.handoff();
+        b.look();
+        b.verdict(b.review(), 'FAIL - wrong');
+        b.look();
+        b.inbox();
+        // The pipeline commits in its own clone: the crew member's has that commit only once it is fetched.
+        const pipeline = join(b.dir, 'pipeline');
+        git(b.dir, 'clone', '-q', b.clone, pipeline);
+        git(pipeline, 'fetch', '-q', b.worktree, 'HEAD');
+        git(pipeline, 'checkout', '-q', '--detach', first);
+        git(pipeline, 'commit', '-q', '--allow-empty', '-m', 'fix: by the pipeline');
+        const theirs = git(pipeline, 'rev-parse', 'HEAD').trim();
+        if (pushed) {
+          git(pipeline, 'push', '-q', b.bare, `HEAD:refs/heads/${b.branch}`);
+          git(b.clone, 'fetch', '-q', 'origin');
+        }
+
+        b.commit({ 'src/a.ts': 'export const a = 2;\n' });
+        const mine = b.commit({ 'src/b.ts': 'export const b = 1;\n' });
+        const env = stoppedAt(b, theirs);
+        let refusal = '';
+        assert.throws(() => reportStatus(b.id, 'done', 'fixed', {}, env), (err: Error) => Boolean((refusal = err.message)));
+        assert.match(refusal, new RegExp(`up to ${theirs.slice(0, 12)}\\) that your branch does not have`));
+        assert.equal(b.build().handoff, first, 'nothing was handed off');
+
+        // The steps, taken literally: the commands it names, in its order.
+        const steps = [...refusal.matchAll(/^\d\. `([^`]+)`/gm)].map((m) => m[1]!.split(' '));
+        assert.deepEqual(steps, [['git', 'reset', '--hard', first], ['no-mistakes', 'axi', 'status'], ['git', 'cherry-pick', `${first}..${mine}`]]);
+        git(b.worktree, ...steps[0]!.slice(1));
+        git(b.worktree, 'fetch', '-q', pipeline, theirs); // what next_action does: sync, or sync --recover
+        git(b.worktree, 'merge', '-q', '--ff-only', theirs);
+        git(b.worktree, ...steps[2]!.slice(1));
+        reportStatus(b.id, 'done', 'fixed', {}, env);
+        assert.equal(b.build().handoff, headOf(b));
+        assert.ok(contains(b, theirs), 'the pipeline fix is there');
+        assert.equal(readFileSync(join(b.worktree, 'src/a.ts'), 'utf8').trim(), 'export const a = 2;');
+        assert.equal(readFileSync(join(b.worktree, 'src/b.ts'), 'utf8').trim(), 'export const b = 1;');
+      } finally {
+        b.end();
+      }
+    });
+  }
+
+  it('does not touch a first handoff, one after a run that committed nothing, or one no-mistakes cannot speak for', async () => {
+    const b = await handoffBuild();
+    try {
+      const other = 'c'.repeat(40);
+      const first = b.commit({ 'src/a.ts': 'one\n' });
+      // The gate alone, on records of its own: the crew member's tab acts on the real one in the background.
+      assert.deepEqual(handoffHead(b.build(), stoppedAt(b, other)), { handoff: first }, 'an old run of the branch says nothing about a first handoff');
+      const returned = { ...b.build(), handoff: first, checks: { head: first, validated: 'then', returned: 'then' } };
+      const second = b.commit({ 'src/a.ts': 'two\n' });
+      assert.deepEqual(handoffHead(returned, stoppedAt(b, first)), { handoff: second }, 'a clean abort');
+      assert.throws(() => handoffHead(returned, stoppedAt(b, other)), /does not have/, 'the same handoff, when the run did commit');
+      assert.deepEqual(handoffHead(returned, stoppedAt(b, other), true), { handoff: second }, 'the lead may go on');
+      assert.deepEqual(handoffHead(returned, { ...b.env, FAKE_NM_RUN: undefined }), { handoff: second }, 'axi status fails');
+      assert.deepEqual(handoffHead(returned, { ...stoppedAt(b, other), MATE_NO_MISTAKES: join(b.dir, 'not-installed.mjs') }), { handoff: second }, 'no-mistakes is missing');
+    } finally {
+      b.end();
+    }
+  });
+});
 
 describe('a review that fails while the pipeline runs', () => {
   it('waits for the review still working, then sends all findings in one message that stops the run first; the fix starts both checks again', async () => {
@@ -22,12 +96,12 @@ describe('a review that fails while the pipeline runs', () => {
       b.look();
       const sent = b.inbox();
       assert.equal(sent.length, 1);
-      assert.match(sent[0]!, /no-mistakes axi abort[\s\S]*branch_sync\.next_action[\s\S]*Fix every finding[\s\S]*total is a cent short[\s\S]*the button does nothing/);
+      assert.match(sent[0]!, /no-mistakes axi abort[\s\S]*branch_sync\.next_action[\s\S]*run its command once, before you commit[\s\S]*Do not start a run yourself[\s\S]*Fix every finding[\s\S]*total is a cent short[\s\S]*the button does nothing/);
       b.look();
       assert.deepEqual(b.inbox(), [], 'sent once');
 
       const second = b.commit({ 'src/App.tsx': 'export const a = 2;\n' });
-      const run = { ...b.env, FAKE_NM_RUN: `${b.branch}|`, FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none' };
+      const run = { ...b.env, FAKE_NM_RUN: `${b.branch}|`, FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none', FAKE_NM_HEAD: first };
       assert.throws(() => reportStatus(b.id, 'done', 'fixed', {}, run), /still runs 01FAKERUN on .*axi abort/, 'the old run still owns the branch');
       reportStatus(b.id, 'done', 'fixed', {}, { ...run, FAKE_NM_RUN_STATUS: 'cancelled', FAKE_NM_OUTCOME: 'cancelled' });
       b.look();

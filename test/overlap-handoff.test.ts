@@ -165,7 +165,8 @@ describe('the handoff of a no-mistakes build', () => {
     try {
       const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
       await until('its second run ends', () => getTask(id, p.env)!.runs === 2 && getTask(id, p.env)!.status === 'done');
-      await new Promise((r) => setTimeout(r, 3000));
+      await until('its review starts', () => listTasks(p.env).some((r) => r.reviewOf === id));
+      await new Promise((r) => setTimeout(r, 3000)); // long enough for a loop to show
       assert.match(getTask(id, p.env)!.followUps.join(), /Run \/no-mistakes now/);
       assert.equal(getTask(id, p.env)!.runs, 2);
       assert.equal(listTasks(p.env).filter((r) => r.reviewOf === id).length, 1);
