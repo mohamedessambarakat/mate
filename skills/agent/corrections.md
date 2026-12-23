@@ -2,7 +2,7 @@
 
 Read when the user corrects work, types `/check`, or `mate send` or `mate health` says two builds read alike. `src/checks.ts` owns the rules; `mate checks <project>` shows what there is.
 
-**Is it a correction?** You judge, from the first one: they say something in the work is wrong. A new wish, a changed mind, a question or an answer to your question is not one. `/check` always is. What they type into a crew member's tab reaches you as a `check: <id>: the user typed into its tab` wake: judge it the same way. A preference about no project in particular ("shorter messages") goes to `/remember`. A finding by a reviewer alone is not one either, unless it repeats on another build.
+**Is it a correction?** You judge, from the first one: they say something in the work is wrong. A new wish, a changed mind, a question or an answer to your question is not one. `/check` always is. What they type into a crew member's tab counts too: the crew member passes it on in one sentence and says whether it was a correction (unsure counts as one). Such a wake reads `check: <id>: the user corrected the work in its tab`; judge it yourself all the same. Everything else waits for your next look at the task and is no reason for a turn. A preference about no project in particular ("shorter messages") goes to `/remember`. A finding by a reviewer alone is not one either, unless it repeats on another build.
 
 **Pick the strongest kind that can catch it**, in this order:
 

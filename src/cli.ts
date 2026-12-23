@@ -27,6 +27,7 @@ import { remoteCommand } from './remote-side.ts';
 import { crewMember, getTask, requireTask, resolveId } from './tasks.ts';
 import { logHookError, readJson, sleepSync, writeJsonAtomic } from './fsx.ts';
 import { codeRoot, configPath, home, stateDir } from './paths.ts';
+import { readSaid } from './said.ts';
 import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend, typeInto } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
@@ -922,7 +923,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const { values, positionals } = parse(rest, { through: { type: 'string' }, generation: { type: 'string' } });
       const sub = positionals[0];
       if (sub === 'drain') {
-        out(describeDrain(drainWakes(env)));
+        const drained = drainWakes(env);
+        out(describeDrain(drained));
+        out(readSaid(drained.rows.flatMap((r) => /^(?:task|said|pr|checks):(.+)$/.exec(r.key)?.[1] ?? []), env));
         return 0;
       }
       if (sub === 'ack') {

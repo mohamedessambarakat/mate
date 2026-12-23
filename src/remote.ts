@@ -6,7 +6,7 @@ import { remoteRefsContaining, refreshRemote } from './landing.ts';
 import { codeRoot, stateDir, taskDir } from './paths.ts';
 import { HC_ROUTING_ENV, hcInvocation } from './terminal.ts';
 import { run } from './proc.ts';
-import { statusFile } from './status.ts';
+import { latestEvent, readStatus, statusFile } from './status.ts';
 import { FINISHED, beat, listTasks, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
 import { roleFor } from './roles.ts';
 
@@ -393,6 +393,8 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
         const finished = FINISHED.includes(sat.status);
         const changed = cur.status !== sat.status || cur.summary !== sat.summary || (cur.statusSeen ?? 0) !== (sat.statusSeen ?? 0);
         const refused = problem !== null && finished;
+        // Back from a chat with the user, with no state reported since the last look: nothing new for the lead.
+        const chat = Boolean(sat.chat) && sat.chat === sat.turnStartedAt && !latestEvent(readStatus(id, env).filter((e) => e.line > (cur.statusSeen ?? 0)));
         return {
           status: refused ? 'blocked' : sat.status,
           summary: refused ? problem : sat.summary,
@@ -404,7 +406,7 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
           affectedReceipt: sat.affectedReceipt,
           ...(newHead && !problem ? { pr: sat.pr, prHead: sat.prHead } : {}),
           ...(sat.pr && !newHead && !cur.pr ? { pr: sat.pr } : {}),
-          ...(finished && (changed || refused) ? { seen: false } : {}),
+          ...(finished && ((changed && !chat) || refused) ? { seen: false } : {}),
           remote: { ...cur.remote, sig, pending: s.pending },
         };
       },

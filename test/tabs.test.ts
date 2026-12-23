@@ -13,13 +13,9 @@ import { parseVmStat, ramAllows } from '../src/ram.ts';
 import { stateDir } from '../src/paths.ts';
 import { descendants, run as runCmd } from '../src/proc.ts';
 import { beat, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts';
-import { RING_SEND_TIMEOUT_MS, RING_START_WINDOW_MS, doorbell, patientRunner, pendingMessages, ring, ringWhenReady, sendMessage, startRingWorker } from '../src/steer.ts';
+import { RING_SEND_TIMEOUT_MS, RING_START_WINDOW_MS, patientRunner, pendingMessages, ring, ringWhenReady, sendMessage, startRingWorker } from '../src/steer.ts';
 import { TESTED_VERSIONS, ancestry, backendVersionWarnings, herdrLabel, homeTag, installedVersions, insideAppTerminal, tabScript, tabShellLine, terminalBackend, versionWarnings, type Placement } from '../src/terminal.ts';
 import type { RunOptions, RunResult } from '../src/proc.ts';
-import { reportStatus } from '../src/report.ts';
-import { statusFile } from '../src/status.ts';
-import { scan } from '../src/watch.ts';
-import { seed } from './safety-fixture.ts';
 import { cleanup, cli, deadPid, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
 
 const platform = process.platform;
@@ -1012,47 +1008,6 @@ describe('Claude Code crew members', () => {
       saveTask({ ...task(), status: 'closing' }, env);
       await applyHook('stop', { last_assistant_message: 'STATUS: done - late', stop_hook_active: true }, 'x-1', env);
       assert.equal(task().status, 'closing', 'close owns the status');
-    } finally {
-      cleanup(dir);
-    }
-  });
-
-  it('what the user types into a tab reaches the lead: a turn does not end before its crew member told mate', async () => {
-    const { dir, env } = makeHome();
-    try {
-      const home = env.MATE_HOME as string;
-      seed(env, 'x-1', { status: 'running', startedAt: new Date().toISOString() });
-      beat('x-1', env);
-      writeFileSync(join(home, 'state', 'tasks', 'x-1', 'prompt.md'), '# Current worker role contract\nThe brief\n');
-      const typed = () => getTask('x-1', env)!.userTyped;
-      const said = () => readFileSync(statusFile('x-1', env), 'utf8').split('\n').filter((l) => l.includes('user-said'));
-      const wakes = () => scan(env).map((w) => w.reason).filter((r) => /typed into its tab/.test(r));
-      for (const prompt of ['# Current worker role contract\nThe brief', doorbell('x-1', env), 'Follow-up from mate:\n\nmore', '<task-notification>\nx', '/compact', 'Read the file C:/x y/prompt.md and follow the instructions in it exactly.']) {
-        await applyHook('prompt', { prompt }, 'x-1', env);
-        assert.equal(typed(), undefined, prompt);
-      }
-      const end = { last_assistant_message: 'STATUS: done - fixed' };
-      await applyHook('prompt', { prompt: 'The total is wrong, it drops a cent' }, 'x-1', env);
-      assert.ok(typed());
-      const blocked = JSON.parse(await applyHook('stop', end, 'x-1', env));
-      assert.match(blocked.reason, /The user typed into this tab[\s\S]*note --key user-said/);
-      assert.deepEqual(wakes(), []);
-      reportStatus('x-1', 'note', 'The cart total drops a cent.', { key: 'user-said' }, env);
-      assert.equal(await applyHook('stop', end, 'x-1', env), '');
-      assert.deepEqual([typed(), getTask('x-1', env)!.status], [undefined, 'done']);
-      assert.match(wakes().join(), /x-1: the user typed into its tab: The cart total drops a cent\..*corrections\.md/);
-      assert.deepEqual(wakes(), [], 'once');
-
-      // A crew member that still does not say it: mate tells the lead to look.
-      await applyHook('prompt', { prompt: 'And the button is hidden' }, 'x-1', env);
-      const at = Math.floor(Date.now() / 1000);
-      while (Math.floor(Date.now() / 1000) === at) await new Promise((r) => setTimeout(r, 50));
-      await applyHook('prompt', { prompt: 'on my phone' }, 'x-1', env);
-      assert.match(await applyHook('stop', end, 'x-1', env), /typed into this tab/);
-      assert.equal(await applyHook('stop', { ...end, stop_hook_active: true }, 'x-1', env), '');
-      assert.match(wakes().join(), /did not say what: read it there/);
-      assert.equal(said().length, 2);
-      assert.doesNotMatch(readFileSync(statusFile('x-1', env), 'utf8'), /hidden|phone/, 'never their raw words');
     } finally {
       cleanup(dir);
     }

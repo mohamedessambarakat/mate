@@ -137,8 +137,15 @@ export interface Task {
   merge?: MergeRecord;
   /** How many status-file lines this record has taken in (see report.ts). */
   statusSeen?: number;
-  /** When the user last typed into its tab, until the crew member has told mate what they said (squad.ts applyHook). */
-  userTyped?: string;
+  /**
+   * The user typed into its tab during this turn (squad.ts applyHook): the last status line and the state of the work at that moment,
+   * and, when the crew member was at rest, what it rested at. Gone once the turn ends.
+   */
+  userTyped?: { line: number; work?: string; rest?: { status: Status; updatedAt: string } };
+  /** The turn (its turnStartedAt) that was only a chat with the user: it went back to what it rested at, so it is no news. */
+  chat?: string;
+  /** The last status line with the user's words that the lead has been shown (said.ts). */
+  userRead?: number;
   /** When the crew member's current turn began (Claude Code's prompt hook): a status line after it reports this turn. */
   turnStartedAt?: string;
   status: Status;

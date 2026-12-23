@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { cliPath } from '../src/paths.ts';
+import { applyHook } from '../src/squad.ts';
 import { REMOTE_UNREACHABLE_MS, silentFor, syncRemote } from '../src/remote.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { stoppedResponding } from '../src/watch.ts';
@@ -188,6 +189,24 @@ describe('remote crew members: a build on the machine, end to end', () => {
       assert.equal(cli(w.env, ['checks', 'repo', 'drop', 'the-output-has-one-line', '--once']).code, 0);
       assert.equal(check('question', 'The words are friendly.').code, 0);
       assert.match(cli({ ...w.env, ...JSON.parse(w.env.FAKE_HC_ENV as string), MATE_HOME: w.satHome }, ['checks', 'repo']).err, /satellite home/);
+
+      // The user chats with it on its machine: recorded here, and no news for the lead.
+      const mac = { ...w.env, ...JSON.parse(w.env.FAKE_HC_ENV as string), MATE_HOME: w.satHome };
+      mutateTask(id, () => ({ seen: true }), w.env);
+      const turn = async (key: string, words: string) => {
+        await applyHook('prompt', { prompt: 'hello there' }, id, mac);
+        syncRemote(w.env);
+        reportStatus(id, 'note', words, { key }, mac);
+        assert.equal(await applyHook('stop', { last_assistant_message: 'Sure.' }, id, mac), '');
+        syncRemote(w.env);
+        return getTask(id, w.env)!;
+      };
+      const chatted = await turn('user-note', 'They like the output.');
+      assert.deepEqual([chatted.status, chatted.seen], ['done', true]);
+      assert.doesNotMatch(scan(w.env).map((x) => x.reason).join(), /corrected/);
+      await turn('user-correction', 'The output lacks a line.');
+      assert.match(scan(w.env).map((x) => x.reason).join(), new RegExp(`check: ${id}: the user corrected the work`));
+      assert.match(cli(w.env, ['merge', id, '--approved', '--expected-head', head]).err, /They like the output[\s\S]*The output lacks a line/);
 
       // Merge it on green, then close: the Mac's worktree goes back to its pool.
       writeFileSync(w.prFile, JSON.stringify(prState(head, done.branch as string)));

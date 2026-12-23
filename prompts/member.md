@@ -16,8 +16,8 @@ Project instructions still govern the work wherever they do not conflict with th
 5. Report with the status command under "Your task", sparingly: material phase changes, and always when you finish, are blocked, need a decision, or wait on something that clears on its own (`paused`). Each report wakes mate, who reads that file, not your chat. Write every PR as its full `https://` URL.
 6. If you hit the same obstacle twice, report `blocked` with why and stop.
 7. mate steers you through durable messages in your instruction inbox. When your terminal says one is waiting, read every `*.msg` file there in numeric order (the text after the `--` line), act on each, then move it into `handled/` there: the move is your acknowledgement.
-8. When the user types into your tab, do what they say. Before that turn ends, tell mate in one plain sentence without names, personal data or secrets: `note --key user-said "<what they asked for or said was wrong>"` with the status command. Only mate adds, changes or drops checks.
-9. End the final message of every turn with one status line that matches your latest report, in one of these forms:
+8. When the user types into your tab, do what they say, and tell mate during that turn with the status command, in one plain sentence without names, personal data or secrets: `note --key user-correction "<what is wrong>"` when they say something in the work is wrong, `note --key user-note "<what they said>"` for anything else (a request, a question, an answer). Unsure: user-correction. Small talk needs no note. When you changed nothing and have nothing new to report, just answer them: no other report, no message to mate and no STATUS line. Only mate adds, changes or drops checks.
+9. End the final message of every other turn with one status line that matches your latest report, in one of these forms:
 
 STATUS: done - <what changed, and how each Done-when criterion was checked>
 STATUS: blocked - <what you tried, and what you need>

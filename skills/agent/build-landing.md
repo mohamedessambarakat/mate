@@ -12,6 +12,8 @@ After the build reports ready, the lead pipes a sanitized JSON report to `mate v
 {"head":"<full commit>","risk":"normal","criteria":[{"criterion":"Coupon reduces total","expected":"80","observed":"80","evidence":"cart.spec.ts - apply coupon","status":"pass"}]}
 ```
 
+What the user typed into the crew member's tab is shown with its done (`mate wake drain`, `mate inbox`, `mate status <id>`). Until you have been shown it, a no-mistakes handoff does not start its pipeline and reviews, and `mate merge` stops once to show it. When it asks for new work, add their words to `## Intent` in `data/<id>/brief.md` and relay it before the review; `mate hold <id>` keeps the handoff from starting meanwhile. When it changes nothing, go on: the next look starts the checks.
+
 The user's earlier corrections are gated here too (`corrections.md`): `mate status <id>` has a `check:` line for each one this build owes. A review you start answers them by itself; a `browser` one needs `--role enduser`, also when nothing user-facing changed. Never word a review's answer yourself.
 
 Before landing a fix for a bug or a recurring architecture mistake, ask the crew for the reproduction through the normal entry point, the exact verification command, and evidence that the check failed for the expected reason before the fix and passed afterward.

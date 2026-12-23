@@ -13,6 +13,7 @@ import { branchSha, credentialRefusal, secretRefusal } from './git.ts';
 import { run } from './proc.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote, touchedPaths } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, observedPrChecks, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
+import { readSaid } from './said.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { defaultBranch } from './projects.ts';
 import { syncProject } from './sync.ts';
@@ -101,6 +102,9 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const t = requireTask(id, env);
   if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run mate land ${id} to finish the cleanup.`);
   if (!t.mode || !t.branch) throw new Error(`${id} is not a build, so there is nothing to merge`);
+  // New work the user asked for in a tab changes what the reviews had to check, so nothing lands before the lead has read it.
+  const said = readSaid([id, ...reviewsOf(t, env).map((r) => r.id)], env);
+  if (said) throw new Error(`Not merging ${id}: you had not read this yet.\n${said}\nIf it changes what was asked, have it done and reviewed first; else run the merge again. Nothing was merged.`);
   const p = projectOf(t, env);
   const by = authority(t, p, opts, env);
   const out: string[] = [];

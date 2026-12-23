@@ -1,7 +1,8 @@
 import { owedChecks, takeAnswers } from './checks.ts';
 import { riskyRefusal } from './risky.ts';
 import { standingApprovals } from './preapproval.ts';
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
 import { classifyDone, prUrlOf } from './delivery.ts';
@@ -72,6 +73,20 @@ export function reviewHead(t: Task): string | undefined {
 export function cleanCommit(t: Task): string | undefined {
   if (!t.repo || !t.worktree || t.remote || !existsSync(t.worktree)) return;
   return dirtyEntries(t).length ? undefined : worktreeHead(t);
+}
+
+/** A mark of a build's commit and uncommitted files that changes when any of them does; undefined when git cannot say. */
+export function workState(t: Task): string | undefined {
+  if (!t.mode || !t.repo || !t.worktree || t.remote || !existsSync(t.worktree)) return;
+  const mark = (file: string): string => {
+    const s = statSync(join(t.worktree as string, file), { throwIfNoEntry: false });
+    return s ? `${file} ${s.size} ${s.mtimeMs}` : file;
+  };
+  try {
+    return createHash('sha256').update([worktreeHead(t), ...dirtyEntries(t).map(mark)].join('\n')).digest('hex').slice(0, 16);
+  } catch {
+    return;
+  }
 }
 
 /** What a live PR read gives the done gate; null when it could not be read (which does not refuse). */

@@ -7,7 +7,8 @@ import { home, lockPath, stateDir } from './paths.ts';
 import { run } from './proc.ts';
 import { processStarted } from './session.ts';
 import { advanceAll } from './overlap.ts';
-import { drain, refresh, USER_SAID } from './squad.ts';
+import { unreadSaid, USER_CORRECTION } from './said.ts';
+import { drain, refresh } from './squad.ts';
 import { progressFile, syncRemote } from './remote.ts';
 import { prWatch } from './merge.ts';
 import { describeTend, openPipelineBuilds, tendDaemon } from './nmdaemon.ts';
@@ -120,7 +121,7 @@ interface Memory {
   gone: Record<string, string>;
   /** task id -> the problem with its reviews last surfaced. */
   problems: Record<string, string>;
-  /** task id -> the status line of the user's words in its tab last surfaced. */
+  /** task id -> the status line of the user's correction in its tab that last woke the lead. */
   said: Record<string, number>;
   /** When the no-mistakes daemon was last read (its own state is in nmdaemon.ts). */
   daemon: { at: number };
@@ -339,11 +340,11 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
       mem.problems[t.id] = problem;
       wakes.push({ kind: 'check', key: `checks:${t.id}`, reason: `check: ${t.id}: ${problem}` });
     }
-    // What the user typed into a crew member's tab reaches the lead at once: it may be a correction (checks.ts).
-    const said = t.status === 'closed' ? undefined : readStatus(t.id, env).filter((e) => e.key === USER_SAID).at(-1);
-    if (said && said.line > (mem.said[t.id] ?? 0)) {
-      mem.said[t.id] = said.line;
-      wakes.push({ kind: 'check', key: `said:${t.id}`, reason: `check: ${t.id}: the user typed into its tab: ${said.text} (their words, so they count as said to you; a correction becomes a check: corrections.md)` });
+    // A correction the user typed into a tab reaches the lead at once; those that follow before the lead read it need no other wake.
+    const wrong = t.status === 'closed' ? undefined : unreadSaid(t, env).filter((e) => e.key === USER_CORRECTION).at(-1);
+    if (wrong && (mem.said[t.id] ?? 0) <= (t.userRead ?? 0)) {
+      mem.said[t.id] = wrong.line;
+      wakes.push({ kind: 'check', key: `said:${t.id}`, reason: `check: ${t.id}: the user corrected the work in its tab (mate wake drain shows their words, mate status ${t.id} too; then read corrections.md)` });
     }
     // Signals: a finished turn mate has not read, surfaced once per distinct record.
     if (FINISHED.includes(t.status) && !t.seen) {

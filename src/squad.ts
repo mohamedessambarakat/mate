@@ -1,5 +1,5 @@
 import { linkRequest, readRequest } from './turnaround.ts';
-import { reviewHead } from './landing.ts';
+import { reviewHead, workState } from './landing.ts';
 import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
 import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
@@ -36,12 +36,13 @@ import { fetchIssue, type Issue } from './github.ts';
 import { cliPath, codeRoot, draftsDir, home, lockPath, scratchDir, stateDir, taskDataDir, taskDir } from './paths.ts';
 import { beginNotice, finishNotice, noticesPending, takeNotices, type Notice } from './notices.ts';
 import { killTree } from './proc.ts';
+import { describeSaid, readSaid, saidLines, unreadSaid, UNSAID, USER_CORRECTION, USER_NOTE } from './said.ts';
 import { settingsTrustProblem } from './trust.ts';
 import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
 import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
-import { processStarted } from './session.ts';
+import { controlRefusal, processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
 import { updateTestSetup } from './testsetup.ts';
@@ -1087,9 +1088,6 @@ interface HookPayload {
   stop_hook_active?: boolean;
 }
 
-/** The status key a crew member tells mate with what the user typed into its tab. */
-export const USER_SAID = 'user-said';
-
 /** Whether a prompt was typed into the tab by the user: not the brief, a follow-up, mate's doorbell, another session's message or a bare command. */
 function typedByUser(id: string, prompt: string | undefined, env: NodeJS.ProcessEnv): boolean {
   const said = prompt?.trim();
@@ -1097,11 +1095,20 @@ function typedByUser(id: string, prompt: string | undefined, env: NodeJS.Process
   return !existsSync(promptFile(id, env)) || readFileSync(promptFile(id, env), 'utf8').trim() !== said;
 }
 
-const SAID_REASON = `The user typed into this tab, and mate did not see it. Tell mate first, in one plain sentence without names, personal data or secrets: ${reportCommand()} note --key ${USER_SAID} "<what they asked for or said was wrong>".`;
+const TELL = `${reportCommand()} note --key ${USER_CORRECTION} "<what is wrong>" when they say something in the work is wrong, or --key ${USER_NOTE} "<what they said>" for anything else. Unsure: ${USER_CORRECTION}. One plain sentence, without names, personal data or secrets.`;
+/** Added to the user's own prompt, so it costs no turn. */
+const TYPED_CONTEXT = `The user typed this into your tab, and mate did not see it. During this turn tell mate: ${TELL} Small talk needs no note. When you changed nothing and have nothing new to report, just answer them: no STATUS line and no message to mate.`;
+/** The summary of a turn an API error cut short: what comes after it is no chat, whatever the user typed. */
+const TURN_ERROR = 'The turn ended with an error';
 
 /**
  * A Claude Code hook in a crew member (`mate _hook prompt|stop`). Returns what to print: on a stop whose turn did not
  * report (no STATUS line, or no message to a Claude mate), the crew member is sent back once to do it.
+ *
+ * A turn the user started by typing into the tab of a crew member at rest is a chat, not a result: when it changed nothing and
+ * reported nothing new, the task goes back to what it rested at, with no wake and no question. mate cannot know what an unreported
+ * message was, so it goes by the work: the turn is sent back for it only when files or commits changed, which is what a correction
+ * leads to and talk does not. Unreported to the end, it is recorded as a correction in that case and as a plain note otherwise.
  */
 export async function applyHook(name: string, payload: HookPayload, id: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const live = (s: Task['status']) => s === 'running' || FINISHED.includes(s);
@@ -1112,15 +1119,27 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   const session = payload.session_id;
   if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !runsCodex(cur, env) ? null : { sessionId: session }), env);
   if (name === 'prompt') {
-    const now = new Date().toISOString();
     const typed = typedByUser(id, payload.prompt, env);
-    mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: now, ...(typed ? { userTyped: now } : {}) } : null), env);
-    return '';
+    const before = requireTask(id, env);
+    const mark = typed && !before.userTyped ? { line: readStatus(id, env).at(-1)?.line ?? 0, work: workState(before) } : undefined;
+    mutateTask(
+      id,
+      (cur) => {
+        if (!live(cur.status)) return null;
+        const rest = FINISHED.includes(cur.status) && !cur.summary?.startsWith(TURN_ERROR) ? { rest: { status: cur.status, updatedAt: cur.updatedAt } } : {};
+        // Several messages in one turn are judged together; one from mate among them makes it a turn that has to report.
+        const userTyped = mark ? { ...mark, ...rest } : cur.userTyped && !typed ? { ...cur.userTyped, rest: undefined } : cur.userTyped;
+        return { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString(), userTyped };
+      },
+      env,
+    );
+    return typed ? TYPED_CONTEXT : '';
   }
   if (name === 'stop-failure') {
     // The turn ended on an API error (rate limit, overload...): the session is idle, so mate must hear about it.
     const why = [payload.error, payload.error_type, payload.last_assistant_message].find((v) => typeof v === 'string' && v.trim());
-    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'blocked', summary: `The turn ended with an error${why ? `: ${lastLines(why, 1)}` : ''}. Send a follow-up to retry.`, seen: false } : null), env);
+    settleTyped(id, false, env);
+    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'blocked', summary: `${TURN_ERROR}${why ? `: ${lastLines(why, 1)}` : ''}. Send a follow-up to retry.`, seen: false } : null), env);
     return '';
   }
   if (name !== 'stop') throw new Error(`unknown hook "${name}"`);
@@ -1131,15 +1150,17 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   // A status line this turn (mate report, or appended by hand) counts as the turn's report when it ends the turn or declares a wait.
   ingestStatus(id, env);
   const filed = eventsThisTurn(requireTask(id, env), env).filter((e) => e.state !== 'note' && e.state !== 'resolved').at(-1);
-  // What the user typed here counts as said to mate, so the turn does not end before mate has it.
-  const typed = requireTask(id, env).userTyped;
-  let told = !typed || readStatus(id, env).some((e) => e.key === USER_SAID && e.at !== null && e.at >= Math.floor(Date.parse(typed) / 1000));
-  if (!told && payload.stop_hook_active) {
-    appendStatus(id, formatStatusLine('note', 'the user typed into this tab, and the crew member did not say what: read it there', { key: USER_SAID }), env);
-    told = true;
-  }
-  if (typed && told) mutateTask(id, () => ({ userTyped: undefined }), env);
   const filedEnds = Boolean(filed && ((TERMINAL_VERBS as readonly string[]).includes(filed.state) || filed.state === 'paused'));
+  const now = requireTask(id, env);
+  const typed = now.userTyped;
+  const told = !typed || saidLines(id, env).some((e) => e.line > typed.line);
+  const changed = Boolean(typed?.work && workState(now) !== typed.work);
+  const rest = typed?.rest;
+  if (rest && !changed && live(now.status) && !latestEvent(readStatus(id, env).filter((e) => e.line > typed.line)) && (!report || report.status === rest.status)) {
+    settleTyped(id, false, env);
+    mutateTask(id, (cur) => (live(cur.status) ? { ...rest, exitCode: null, chat: cur.turnStartedAt } : null), env);
+    return '';
+  }
   mutateTask(
     id,
     (cur) => {
@@ -1148,8 +1169,8 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
         // Only a Claude crew member can message a Claude lead; a Codex one reports through its status file alone.
         const messaged = !cur.mateAddress || runsCodex(cur, env) || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
         const ended = messaged && (Boolean(report) || filedEnds);
-        if (!ended || !told) {
-          out = JSON.stringify({ decision: 'block', reason: [told ? '' : SAID_REASON, ended ? '' : reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress), told || !ended ? '' : 'Then end with your STATUS line again.'].filter(Boolean).join(' ') });
+        if (!ended || (!told && changed)) {
+          out = JSON.stringify({ decision: 'block', reason: [told ? '' : `The user typed into this tab, and mate did not see it. Tell mate first: ${TELL}`, ended ? '' : reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress), told || !ended ? '' : 'Then end with your STATUS line again.'].filter(Boolean).join(' ') });
           return null;
         }
       }
@@ -1159,7 +1180,16 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
     },
     env,
   );
+  if (!out) settleTyped(id, changed, env);
   return out;
+}
+
+/** The turn is over: what the user typed in it is recorded even when the crew member did not pass it on. */
+function settleTyped(id: string, changed: boolean, env: NodeJS.ProcessEnv): void {
+  const typed = requireTask(id, env).userTyped;
+  if (!typed) return;
+  if (!saidLines(id, env).some((e) => e.line > typed.line)) appendStatus(id, formatStatusLine('note', UNSAID, { key: changed ? USER_CORRECTION : USER_NOTE }), env);
+  mutateTask(id, (cur) => ({ updatedAt: cur.updatedAt, userTyped: undefined }), env);
 }
 
 /** Give a finished crew member a follow-up. A Claude crew member resumes its session in a new tab; other agents run again with it. */
@@ -1192,6 +1222,8 @@ export function describeResults(tasks: Task[]): string {
   return tasks.map((t) => `${t.id}  ${t.status}  [${t.project}] ${t.title}\n    ${t.summary ?? ''}${t.pr ? `\n    pr: ${t.pr}` : ''}`).join('\n');
 }
 
+const resultsText = (tasks: Task[], env: NodeJS.ProcessEnv): string => [describeResults(tasks), readSaid(tasks.map((t) => t.id), env)].filter(Boolean).join('\n');
+
 /** Results nobody has seen yet (optionally only for some ids); marks them seen. */
 export function takeFresh(ids: string[], env: NodeJS.ProcessEnv): Task[] {
   return withLock(lockPath('inbox', env), () => {
@@ -1210,7 +1242,7 @@ export function inbox(env: NodeJS.ProcessEnv = process.env): string {
   drain(env); // mate runs inbox often: queued crew members also start here as memory frees up
   const fresh = takeFresh([], env);
   const notices = takeNotices(env);
-  const parts = [...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)];
+  const parts = [...(fresh.length ? [resultsText(fresh, env)] : []), ...notices.map(describeNotice)];
   return parts.length ? parts.join('\n') : 'Inbox empty.';
 }
 
@@ -1223,7 +1255,7 @@ export async function waitForMembers(ids: string[], timeoutMs: number, env: Node
     drain(env);
     const fresh = takeFresh(ids, env);
     const notices = ids.length ? [] : takeNotices(env);
-    if (fresh.length || notices.length) return `${[...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: mate status <id>' : ''}`;
+    if (fresh.length || notices.length) return `${[...(fresh.length ? [resultsText(fresh, env)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: mate status <id>' : ''}`;
     const open = listTasks(env).filter((t) => (t.status === 'queued' || isActive(t)) && (!ids.length || ids.includes(t.id)));
     if (!open.length && !(!ids.length && noticesPending(env))) return 'Nothing is running or queued, and nothing new has finished.';
     if (Date.now() >= deadline) return `No crew member finished within ${Math.round(timeoutMs / 60_000)} min. Run mate wait again.`;
@@ -1271,13 +1303,14 @@ export function stations(tasks: Task[]): Stations {
   };
 }
 
-export function stationText(s: Stations, all: Task[]): string {
+export function stationText(s: Stations, all: Task[], env?: NodeJS.ProcessEnv): string {
   const row = (t: Task, extra = '') => `  ${t.id}  [${t.project}${t.machine ? ` @${t.machine}` : ''}] ${t.title}  (${age(t.updatedAt)})${extra}`;
   const group = (name: string, tasks: Task[], line: (t: Task) => string): string[] => (tasks.length ? [`${name} (${tasks.length})`, ...tasks.map(line)] : []);
-  const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
+  const typed = (t: Task): string => (env && unreadSaid(t, env).length ? ' - the user typed into its tab (mate status shows it)' : '');
+  const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}${typed(t)}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
   return [
     ...group('queued', s.queued, (t) => row(t, t.after ? ` - waits for ${t.after}` : '')),
-    ...group('building', s.building, (t) => row(t)),
+    ...group('building', s.building, (t) => row(t, typed(t))),
     ...group('verifying', s.verifying, (t) => row(t)),
     ...group('in review', s.review, (t) => row(t, ` - reviewing ${t.reviewOf}, ${t.status}`)),
     ...group('closing', s.closing, (t) => row(t)),
@@ -1293,6 +1326,13 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   const events = readStatus(t.id, env);
   const said = describeStatus(events);
   if (said) lines.push(`said:    ${said}`);
+  const words = saidLines(t.id, env);
+  if (words.length) {
+    const fresh = unreadSaid(t, env).length;
+    lines.push(`the user typed into its tab${fresh ? ` (${fresh} you had not read)` : ''}:\n${describeSaid(t, words)}`);
+    // Only the lead's own look counts as read.
+    if (fresh && env[LEAD_MARKER] === '1' && env.MATE_TASK === undefined && !controlRefusal(env)) readSaid([t.id], env);
+  }
   const wait = declaredWait(events);
   if (wait?.until) lines.push(`waits until ${new Date(wait.until).toISOString()}`);
   const pending = t.remote ? [] : pendingMessages(t.id, env);
@@ -1346,7 +1386,7 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   const config = loadConfig(env);
   const running = open.filter(isActive).length;
   const head = `Crew members: ${running} running, ${open.filter((t) => t.status === 'queued').length} queued. Free memory ${freeMemMb(env)} MB (a crew member starts while ${config.memberMb} MB for it still leaves ${config.reserveMb} MB).`;
-  return `${head}\n${stationText(stations(all), all)}`;
+  return `${head}\n${stationText(stations(all), all, env)}`;
 }
 
 const CLAUDE_MATE = `## Talking to crew members (you are Claude Code)
