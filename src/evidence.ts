@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { acceptanceCriteria, BUILD_RISKS, type BuildRisk } from './delivery.ts';
-import { secretContents } from './git.ts';
+import { quotedCredentials, secretContents } from './git.ts';
 import { projectApprovals } from './preapproval.ts';
 import { briefFile, mutateTask, requireTask, type Task } from './tasks.ts';
 
@@ -46,7 +46,9 @@ export function recordEvidence(id: string, raw: string, env: NodeJS.ProcessEnv) 
   if (Buffer.byteLength(raw) > 65536) throw new Error('Evidence exceeds 64 KiB. Use short references.');
   let report: Verification;
   try { report = JSON.parse(raw); } catch { throw new Error('Expected verification JSON on stdin.'); }
-  if (secretContents([{path:'verification',text:JSON.stringify(report)}]).length) throw new Error('Remove secrets from verification.');
+  // Without JSON's escapes, so a quoted value reads as it was written.
+  const added = [{ path: 'verification', text: JSON.stringify(report).replaceAll('\\"', '"') }];
+  if (secretContents(added).length || quotedCredentials(added).length) throw new Error('Remove secrets from verification.');
   mutateTask(id, t => {
     if (!t.mode || t.merge) throw new Error('Verification requires an unmerged build.');
     validate(report, t.prHead ?? t.localDoneHead ?? '', id, env);

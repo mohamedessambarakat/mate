@@ -107,11 +107,12 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
   mate verify <id>                                 record sanitized verification JSON from stdin for this accepted revision
-  mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
+  mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--not-a-secret <file>]... [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings but docs need independent review on the accepted commit
+                                                    all landings but docs need independent review on the accepted commit;
+                                                    --not-a-secret: you looked at this file's quoted password, token or key and it is not real
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
   mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
@@ -697,6 +698,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'expected-head': { type: 'string' },
         'allow-red': { type: 'string' },
         'allow-missing': { type: 'string' },
+        'not-a-secret': { type: 'string', multiple: true },
         method: { type: 'string' },
       });
       if (!positionals[0]) throw new Error('merge needs a task id');
@@ -713,6 +715,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           expectedHead: head,
           allowRed: values['allow-red'] as string | undefined,
           allowMissing: values['allow-missing'] as string | undefined,
+          notSecret: values['not-a-secret'] as string[] | undefined,
           method: method as 'squash' | 'merge' | 'rebase' | undefined,
         },
         env,

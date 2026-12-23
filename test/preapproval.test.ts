@@ -178,6 +178,10 @@ describe('with everything pre-approved, these still stop', () => {
       saveTask(accepted, p.env);
       stops(/may hold secrets: \.env/, files('.env'));
       stops(/GitHub token/, { FAKE_GH_PR_FILES: JSON.stringify({ filename: 'a.txt', status: 'modified', patch: `@@ -1 +1 @@\n+gh${'p_'}${'a'.repeat(36)}` }) });
+      const quoted = { FAKE_GH_PR_FILES: JSON.stringify({ filename: 'a.test.ts', status: 'modified', patch: `@@ -1 +1 @@\n+password: "${['correct', 'horse', 'battery'].join('-')}"` }) };
+      stops(/quoted value in a\.test\.ts/, quoted);
+      stops(/quoted value in a\.test\.ts/, quoted, '--approved', '--expected-head', head);
+      stops(/possible secret, needs a current, explicit instruction/, quoted, '--not-a-secret', 'a.test.ts');
       stops(/Waiving a check/, {}, '--allow-red', 'test');
       const check = (conclusion: string) => ({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion, startedAt: '2026-11-22T10:00:00Z' }] });
       writeFileSync(p.prFile, openPr(head, check('FAILURE')));
@@ -187,6 +191,9 @@ describe('with everything pre-approved, these still stop', () => {
       writeFileSync(p.prFile, openPr(head));
       configure(p, '--risky-path', 'core/');
       stops(/core\/package\.json \(marked risky for this project\)/, files('core/package.json'));
+      const cleared = merge(p, id, quoted, '--approved', '--expected-head', head, '--not-a-secret', 'a.test.ts');
+      assert.equal(cleared.code, 0, cleared.err);
+      assert.deepEqual([getTask(id, p.env)?.merge?.authority, getTask(id, p.env)?.merge?.preApproved], ['user', undefined]);
     } finally {
       cleanup(p.dir);
     }

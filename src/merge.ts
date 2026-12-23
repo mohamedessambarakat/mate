@@ -7,7 +7,7 @@ import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { dueReleaseCheck } from './health.ts';
-import { branchSha, secretRefusal } from './git.ts';
+import { branchSha, credentialRefusal, secretRefusal } from './git.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote, touchedPaths } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, observedPrChecks, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
@@ -27,6 +27,8 @@ export interface MergeOptions {
   allowRed?: string;
   /** Waive exactly this one required check that has not reported (needs --approved). */
   allowMissing?: string;
+  /** Files whose quoted passwords or tokens the user looked at and called harmless (needs --approved). */
+  notSecret?: string[];
   /** Merge only if the PR's head is exactly this commit. */
   expectedHead?: string;
   method?: 'squash' | 'merge' | 'rebase';
@@ -46,9 +48,10 @@ function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
  * work only. A red or unreported check is waived only on the user's word.
  */
 function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessEnv): 'user' | 'yolo' {
-  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving: Boolean(opts.allowRed || opts.allowMissing || opts.waivePipeline) }, env);
+  const waiving = Boolean(opts.allowRed || opts.allowMissing || opts.waivePipeline || opts.notSecret?.length);
+  const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving }, env);
   if (away) throw new Error(away);
-  if ((opts.allowRed || opts.allowMissing || opts.waivePipeline) && !opts.approved) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the user (--approved). Nothing was merged.');
+  if (waiving && !opts.approved) throw new Error('Waiving a check that is not green or has not reported, or a possible secret, needs a current, explicit instruction from the user (--approved). Nothing was merged.');
   if (opts.waivePipeline && t.mode !== 'no-mistakes') throw new Error('--waive-pipeline applies only to no-mistakes builds.');
   if (opts.approved) return 'user';
   const production = p.yolo ? productionRefusal(p, t.id, env) : null;
@@ -92,7 +95,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const def = defaultBranch(t.repo as string);
     const base = def ? branchSha(t.repo as string, def) : null;
     const approvals = by === 'yolo' && base && t.localDoneHead ? usedApprovals(t, p, touchedPaths(t.repo as string, base, t.localDoneHead), env) : {};
-    const line = mergeLocal(t, env, by === 'yolo');
+    const line = mergeLocal(t, env, by === 'yolo', opts.notSecret);
     out.push(line);
     const merge: MergeRecord = { how: 'local fast-forward', head: t.localDoneHead as string, ...(base ? { base } : {}), at: new Date().toISOString(), authority: by, ...approvals };
     record(id, merge, env);
@@ -162,6 +165,8 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   }
   const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
+  const quoted = credentialRefusal(url, id, added, opts.notSecret);
+  if (quoted) throw new Error(quoted);
   if (t.riskRouted) {
     const risky = riskyChanges([...new Set([...landed.touched, ...landed.history])], p.riskyPaths);
     if (risky.length) {

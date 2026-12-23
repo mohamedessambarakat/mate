@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, credentialRefusal, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -375,7 +375,7 @@ export function touchedPaths(clone: string, before: string, head: string): strin
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
  * branch and moves the default branch together. Returns one line; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = []): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -413,6 +413,8 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean):
     const history = names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]);
     const secrets = secretRefusal(branch, names(['diff', before, head]), history, added);
     if (secrets) throw new Error(secrets);
+    const quoted = credentialRefusal(branch, t.id, added, notSecret);
+    if (quoted) throw new Error(quoted);
     // Deleted and renamed files count too. Removing a CI workflow can be as risky as changing it.
     const paths = touchedPaths(clone, before, head);
     if (selfMerge) {

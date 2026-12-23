@@ -22,6 +22,8 @@ A user-facing change, including small tweaks, also needs `mate spawn --review <i
 
 Tell the user the PR's full `https://` URL copied from the ready line or `mate status <id>`, a short outcome summary, and the no-mistakes risk level when there is one. A user instruction to merge is explicit authority (`mate merge <id> --approved --expected-head <sha>`); `yolo`, with the kinds the user pre-approved for the project, is the only standing one. The watcher reads every recorded PR on its own cadence and wakes you when CI turns red (steer the crew member to fix it), when the PR turns green and mergeable, or when it is closed or merged on GitHub. `mate pr-check <id>` reads it live on demand.
 
+When `mate merge` stops on a password, token or key given as a quoted value, show the user the file and the name it is assigned to, never the value, and ask whether it is real. Pass `--not-a-secret <file>` only for the files they cleared. A real one is removed from the branch's commits and rotated.
+
 After a confirmed merge, `mate merge` (or the watcher, for a merge made on GitHub) refreshes the clone, fast-forwards the `live:` folder and cleans up once the landed-work test passes; `mate land <id>` finishes a cleanup that did not complete. Clean up any other build only after landing is confirmed. A refusal for uncommitted or unlanded work is a stop-and-investigate result, never an obstacle to bypass; `--force` only on the user's explicit word to discard. After cleanup, re-check the queue (`mate backlog ready`) and dispatch what has cleared.
 
 ### Corrections and affected tests
