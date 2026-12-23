@@ -13,6 +13,15 @@ const add = (env: NodeJS.ProcessEnv, more: object = {}): string => {
   addCheck('repo', { kind: 'question', says: 'The greeting is friendly.', covers: ['a.txt'], ...more }, env);
   return loadChecks('repo', env).at(-1)!.id;
 };
+/** A browser check another build proved earlier. */
+const addProvenBrowser = (env: NodeJS.ProcessEnv): string => {
+  const id = add(env, { says: 'The button stays in view.' });
+  const file = join(env.MATE_HOME as string, 'data', 'checks.json');
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(store.repo.at(-1), { kind: 'browser', how: 'Open the page.' });
+  writeJsonAtomic(file, store);
+  return id;
+};
 const brief = (env: NodeJS.ProcessEnv, id: string): string => readFileSync(join(env.MATE_HOME as string, 'data', id, 'brief.md'), 'utf8');
 
 /** A build whose project has these files on its default branch already. */
@@ -48,12 +57,7 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
   it('starts an enduser review for a browser check although no interface file changed, and a failed one goes back like any finding', async () => {
     const b = await handoffBuild();
     try {
-      // Proven earlier, by another build.
-      const id = add(b.env);
-      const file = join(b.env.MATE_HOME as string, 'data', 'checks.json');
-      const store = JSON.parse(readFileSync(file, 'utf8'));
-      Object.assign(store.repo[0], { kind: 'browser', how: 'Open the page.' });
-      writeJsonAtomic(file, store);
+      const id = addProvenBrowser(b.env);
       b.handoff({ 'a.txt': 'hidden\n' });
       b.look();
       assert.deepEqual(b.reviews().map((r) => [r.role, r.asks]).sort(), [['enduser', [id]], ['reviewer', undefined]]);
@@ -116,14 +120,14 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
       await new Promise((r) => setTimeout(r, 5));
       const late = add(b.env);
       b.look();
-      add(b.env, { says: 'No line mentions a price in dollars.' });
+      addProvenBrowser(b.env);
       b.look();
       b.verdict(b.review(), INTERNAL);
       b.verify(head);
       b.deliver(head);
       b.look();
       b.look();
-      assert.equal(b.reviews().length, 1);
+      assert.equal(b.reviews().length, 1, 'no enduser review either');
       const merged = b.merge(['a.txt']);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`check ${late} was added after this build's reviews began`));

@@ -62,7 +62,8 @@ describe('recording a correction', () => {
     const old = requireTask('old', s.env);
     saveTask({ ...old, merge: { head: old.localDoneHead!, at: old.createdAt, authority: 'user', how: 'local fast-forward' } }, s.env);
     git(s.clone, 'merge', '-q', '--ff-only', 'fix/old');
-    s.build('fix');
+    // The fix has begun already: its own commit is not the version the user saw.
+    s.build('fix', { 'src/menu.js': 'export const menu = 2;\n' });
     s.add({ ...CENTS, build: 'fix', from: ['old'] });
     const [c] = loadChecks('shop', s.env);
     assert.deepEqual([c!.corrected, c!.escaped, c!.from], [s.main(), true, ['old']]);
