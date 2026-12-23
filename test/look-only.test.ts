@@ -99,6 +99,23 @@ describe('a change of only the look or wording', () => {
     b.merge();
   });
 
+  for (const risk of ['low', 'normal', 'high'] as const) {
+    it(`a failed enduser review blocks a ${risk}-risk change without an interface file until one passes, and not after that`, (t) => {
+      const b = shop(t).build('one', { 'src/menu.js': 'export const menu = "Menu";\n' }, { risk });
+      b.review();
+      b.review('', 'enduser', 'FAIL - the menu does not open');
+      assert.throws(() => b.merge(), NEEDS);
+      b.done({ 'src/menu.js': 'export const menu = "Open";\n' });
+      b.review();
+      assert.throws(() => b.merge(), NEEDS, 'the fix needs another look');
+      b.review('', 'enduser');
+      b.done({ 'src/menu.js': 'export const menu = "Opened";\n' });
+      b.review();
+      b.merge();
+      assert.ok(b.task().merge);
+    });
+  }
+
   it('is refused as a verdict without the opened page and a screenshot', (t) => {
     const b = shop(t).build('one', STYLE, { risk: 'low' });
     for (const note of ['PASS - LOOK - spacing only', 'PASS - LOOK - opened /cart', 'PASS - LOOK - opened /cart, no screenshot', 'PASS - LOOK - screenshot cart.png']) {

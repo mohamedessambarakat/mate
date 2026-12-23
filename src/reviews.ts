@@ -104,11 +104,12 @@ export function standingReview(reviews: readonly Task[], role: string, head: str
  * them. Any doubt is a yes. A check of the user's, or an enduser review of this commit, asks for one on its own (see the callers).
  */
 export function needsEnduser(t: Task, reviews: readonly Task[], code: ReturnType<typeof standingReview>, paths: readonly string[] | null, env: NodeJS.ProcessEnv): boolean | undefined {
-  if (code.ui) return true;
+  // What the latest enduser review found, at any commit, only another one can clear.
+  const enduser = reviews.filter((r) => roleOf(r) === 'enduser' && verdictOf(r)).at(-1);
+  if (code.ui || (enduser && verdictOf(enduser) === 'fail')) return true;
   if (!code.look && !touchesUi(paths ?? [])) return false;
   const low = paths && t.risk === 'low' && (t.verification?.risk ?? 'low') === 'low' && !highRisk(t, paths, env);
-  // What an enduser review found, at any commit, only another one can clear.
-  if (!low || reviews.some((r) => roleOf(r) === 'enduser' && r.findings)) return true;
+  if (!low) return true;
   if (code.verdict === 'look') return false;
   return code.verdict === 'internal' ? true : undefined;
 }

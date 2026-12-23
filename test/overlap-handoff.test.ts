@@ -111,6 +111,25 @@ describe('the handoff of a no-mistakes build', () => {
     }
   });
 
+  it('starts the enduser review again after one failed, also when no interface file changed', async () => {
+    const b = await handoffBuild();
+    try {
+      b.handoff();
+      b.look();
+      b.verdict(b.review(), 'PASS - INTERNAL - ran it');
+      const asked = cli(b.env, ['spawn', '--review', b.id, '--role', 'enduser'], '');
+      assert.equal(asked.code, 0, asked.err);
+      b.verdict(b.review('enduser'), 'FAIL - the menu does not open');
+      b.look();
+      b.inbox();
+      const fixed = b.handoff({ 'src/a.ts': 'export const a = 2;\n' });
+      b.look();
+      assert.equal(b.review('enduser')?.reviewHead, fixed);
+    } finally {
+      b.end();
+    }
+  });
+
   it('does not wait for a code review that is not coming: documentation under an interface folder', async () => {
     const b = await handoffBuild({}, ['--risk', 'low']);
     try {
