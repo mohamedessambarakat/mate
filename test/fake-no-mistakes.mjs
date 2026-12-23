@@ -19,8 +19,9 @@
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
 // to FAKE_NM_LOG with NM_HOME and the names of any mate or Claude Code variables it was given.
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeTextAtomic } from '../src/fsx.ts';
 
 const args = process.argv.slice(2);
 const stateFile = process.env.FAKE_NM_STATE;
@@ -81,7 +82,7 @@ if (args[0] === 'axi' && args[1] === 'status') {
     process.exit(1);
   }
   const done = () => {
-    writeFileSync(stateFile, 'up');
+    writeTextAtomic(stateFile, 'up'); // a `daemon status` running meanwhile must never read a half-written state
     console.log('daemon started');
   };
   const delay = Number(process.env.FAKE_NM_START_DELAY_MS || 0);
