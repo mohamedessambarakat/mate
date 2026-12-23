@@ -51,7 +51,7 @@ const RETURN_OPENING = "mate's review of commit ";
 export function returnMessage(head: string, findings: readonly { id: string; text: string }[]): string {
   return `${RETURN_OPENING}${head.slice(0, 12)} failed, so the run that is validating it is discarded. That is mate's decision; no finding is left for you to weigh.
 1. Change and commit nothing yet: a run may still own your branch. Run \`no-mistakes axi status\`. If your branch has a run that is not over (one watching a green PR counts), stop it with \`no-mistakes axi abort\`, then confirm with \`no-mistakes axi status\` that it stopped.
-2. Follow \`branch_sync.next_action\` from that status, so the fixes the pipeline already committed stay on your branch.
+2. If that last status has a \`branch_sync.next_action\`, run its command once, before you commit anything: it brings the fixes the pipeline already committed onto your branch. No \`next_action\` means there is nothing to bring over. Do not start a run yourself, even if it then suggests \`run_pipeline\`.
 3. Fix every finding below on top, run the focused tests and commit.
 4. Report \`done "<summary>"\` again. mate then starts the pipeline and the reviews on the new commit.
 

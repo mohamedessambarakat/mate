@@ -146,18 +146,37 @@ export function handoffHead(t: Task, env: NodeJS.ProcessEnv, lead = false): Part
   const going = !lead && t.handoff && t.deliveredFor !== t.handoff && t.checks?.head === t.handoff && t.checks.validated && !t.checks.returned;
   if (going) return {};
   // A repeated handoff follows a stopped run. One that still goes would push its own version of the branch over this commit.
-  const active = t.handoff ? activeRun(t, env) : null;
+  const read = t.handoff ? pipelineRuns(t, env) : null;
+  const active = read && activeRun(t, read, env);
   if (active) throw new Error(`done refused: no-mistakes still runs ${active} on ${t.branch}. Stop it with \`no-mistakes axi abort\`, confirm with \`no-mistakes axi status\`, follow its branch_sync.next_action, then report done again.`);
+  // Not for the lead, who may have had the build redone without an obsolete run's commits.
+  const left = read && !lead ? leftBehind(t, read, head, env) : null;
+  if (left) {
+    throw new Error(`done refused: the last run on ${t.branch} made commits (up to ${left.slice(0, 12)}) that your branch does not have, and no-mistakes will not start again without them. Do this in order:
+1. \`git reset --hard ${t.handoff}\` (your new commits stay safe as ${head})
+2. \`no-mistakes axi status\`, then run the command of its branch_sync.next_action once
+3. \`git cherry-pick ${t.handoff}..${head}\`
+4. Report done again.`);
+  }
   return { handoff: head };
 }
 
 /** The run that owns the task's branch right now, by its id; null when there is none or no-mistakes cannot say. */
-function activeRun(t: Task, env: NodeJS.ProcessEnv): string | null {
-  const read = pipelineRuns(t, env);
+function activeRun(t: Task, read: PipelineRuns, env: NodeJS.ProcessEnv): string | null {
   const run = 'problem' in read ? undefined : read.branchRuns[0];
   if ('problem' in read || !run?.id) return null;
   const state = parseNmRunState(run.headSha ? read.status.stdout : runDetail(run, read.status, t, env).text, run.id);
   return state && !state.outcome && ['running', 'pending'].includes(norm(state.status ?? '')) ? run.id : null;
+}
+
+/**
+ * The head of the branch's last run when it is not in `head`: the pipeline committed a fix or rebased, and nobody brought that over.
+ * Null when nothing is missing or no-mistakes cannot say. The head is compared, not branch_sync, which status leaves out at times.
+ */
+function leftBehind(t: Task, read: PipelineRuns, head: string, env: NodeJS.ProcessEnv): string | null {
+  const run = 'problem' in read ? undefined : read.branchRuns[0];
+  const sha = 'problem' in read || !run ? undefined : runDetail(run, read.status, t, env).sha;
+  return sha && sha !== t.handoff && git(t.repo as string, ['merge-base', '--is-ancestor', sha, head]).status !== 0 ? sha : null;
 }
 
 /**
