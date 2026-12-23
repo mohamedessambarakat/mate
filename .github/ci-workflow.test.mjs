@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 /** The parsed workflow. Ruby is on GitHub's Ubuntu runners and brings a YAML parser; YAML 1.1 reads the key `on` as true. */
 const { true: triggers, concurrency, jobs } = JSON.parse(
@@ -13,7 +14,8 @@ const script = (name) => jobs[name].steps.find((step) => step.run)?.run ?? asser
 /** The value of a GitHub expression. The ones used here mean the same in JavaScript. */
 const expression = (text, contexts) => {
   const scope = { always: () => true, fromJSON: JSON.parse, ...contexts };
-  return new Function(...Object.keys(scope), `return (${text});`)(...Object.values(scope));
+  // Only GitHub allows a dash in a name after a dot.
+  return new Function(...Object.keys(scope), `return (${text.replaceAll(/\bneeds\.([\w-]+)/g, "needs['$1']")});`)(...Object.values(scope));
 };
 /** The value of a workflow field, which may hold `${{ }}` expressions. */
 const value = (field, contexts) => {
@@ -109,28 +111,50 @@ it('keeps the run of every push to main, and only the newest run of a pull reque
 it('passes the required check only when every Linux and Windows job that should run passed', () => {
   assert.deepEqual([...jobs.required.needs].sort(), ['changes', 'test', 'windows-shard']);
   assert.equal(jobs.required.if, 'always()');
-  const { matrix: every, windows_matrix } = pick("console.log('full')");
-  const { matrix: newest } = pick("console.log('linux')");
-  const full = { CHANGES: 'success', LANE: 'full', TEST: 'success', LINUX_MATRIX: every, WINDOWS: 'success', WINDOWS_MATRIX: windows_matrix };
-  const linux = { ...full, LANE: 'linux', LINUX_MATRIX: newest, WINDOWS: 'skipped' };
-  const skip = { ...linux, LANE: 'skip', TEST: 'skipped' };
-  assert.deepEqual(Object.keys(jobs.required.steps[0].env).sort(), Object.keys(full).sort());
-  const required = (env) => bash(script('required'), { env: { ...process.env, ...env } }).status === 0;
-  for (const env of [full, linux, skip]) {
-    assert.equal(required(env), true, env.LANE);
-    for (const name of ['CHANGES', 'TEST', 'WINDOWS']) {
-      for (const result of ['failure', 'cancelled', 'skipped', 'success', '']) assert.equal(required({ ...env, [name]: result }), result === env[name], `${env.LANE}: ${name}=${result}`);
+  const dir = mkdtempSync(join(tmpdir(), 'mate-ci-required-'));
+  try {
+    // A GitHub CLI that answers only for the jobs of this very run attempt.
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\ncase "$2" in *repos/example/repo/actions/runs/42/attempts/3/jobs*) cat "$GH_ANSWER" ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+    const picked = pick("console.log('full')");
+    const github = { token: 'fake', repository: 'example/repo', run_id: 42, run_attempt: 3 };
+    /** The check's verdict on a lane, what GitHub says about each group of jobs, and its answer about the jobs themselves. */
+    const required = ({ lane, changes = 'success', test, windows, list, answer = JSON.stringify({ total_count: list.length, jobs: list }) }) => {
+      writeFileSync(join(dir, 'answer.json'), answer);
+      const outputs = { ...picked, lane };
+      const step = jobs.required.steps.find((candidate) => candidate.run);
+      const needs = { changes: { result: changes, outputs }, test: { result: test }, 'windows-shard': { result: windows } };
+      const env = Object.fromEntries(Object.entries(step.env).map(([name, field]) => [name, String(value(field, { github, needs }) ?? '')]));
+      return bash(step.run, { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, GH_ANSWER: join(dir, 'answer.json'), ...env } }).status === 0;
+    };
+    const shards = (start, count) => Array.from({ length: count }, (_, i) => ({ name: `${start}${i + 1}/${count})`, conclusion: 'success' }));
+    const others = [{ name: 'changes', conclusion: 'success' }, { name: 'macos', conclusion: 'skipped' }, { name: 'required', conclusion: null }];
+    const node24 = shards('test (ubuntu-latest, 24, ', 2);
+    const tests = [...node24, ...shards('test (ubuntu-latest, 24.3.0, ', 3), ...shards('windows-shard (', 7)];
+    const full = { lane: 'full', test: 'success', windows: 'success', list: [...others, ...tests] };
+    const linux = { lane: 'linux', test: 'success', windows: 'skipped', list: [...others, ...node24, { name: 'windows-shard', conclusion: 'skipped' }] };
+    const skip = { lane: 'skip', test: 'skipped', windows: 'skipped', list: [...others, { name: 'test', conclusion: 'skipped' }, { name: 'windows-shard', conclusion: 'skipped' }] };
+
+    for (const job of tests) {
+      const list = full.list.filter((other) => other !== job);
+      // GitHub can call the group a success although one of its jobs was cancelled.
+      for (const conclusion of ['cancelled', 'failure', 'skipped', null]) assert.equal(required({ ...full, list: [...list, { ...job, conclusion }] }), false, `${job.name} ${conclusion}`);
+      assert.equal(required({ ...full, list }), false, `${job.name} missing`);
+      assert.equal(required({ ...full, list: [...full.list, job] }), false, `${job.name} twice`);
     }
+    for (const run of [full, linux, skip]) {
+      assert.equal(required(run), true, run.lane);
+      for (const result of ['failure', 'cancelled', 'skipped', 'success', '']) {
+        assert.equal(required({ ...run, changes: result }), result === 'success', `${run.lane}: changes ${result}`);
+        for (const group of ['test', 'windows']) assert.equal(required({ ...run, [group]: result }), result === run[group], `${run.lane}: ${group} ${result}`);
+      }
+      assert.equal(required({ ...run, answer: '' }), false, `${run.lane}: no answer`);
+      assert.equal(required({ ...run, answer: '{"message":"Not Found"}' }), false, `${run.lane}: an error for an answer`);
+      assert.equal(required({ ...run, answer: JSON.stringify({ total_count: run.list.length + 1, jobs: run.list }) }), false, `${run.lane}: part of the list`);
+    }
+    for (const lane of ['', 'nomac']) assert.equal(required({ ...full, lane }), false, `lane ${lane}`);
+    github.run_attempt = 4;
+    assert.equal(required(full), false, 'an API error');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  for (const LANE of ['', 'nomac']) for (const env of [full, skip]) assert.equal(required({ ...env, LANE }), false, `lane ${LANE}`);
-  // A shard that never ran leaves the job's result at success, so each one is taken out in turn.
-  const without = (list, i) => list.filter((_, at) => at !== i);
-  const { include } = JSON.parse(every);
-  include.forEach((entry, i) => assert.equal(required({ ...full, LINUX_MATRIX: JSON.stringify({ include: without(include, i) }) }), false, `no Node ${entry.node} ${entry.shard}`));
-  const { shard } = JSON.parse(windows_matrix);
-  shard.forEach((name, i) => assert.equal(required({ ...full, WINDOWS_MATRIX: JSON.stringify({ shard: without(shard, i) }) }), false, `no Windows ${name}`));
-  assert.equal(required({ ...full, WINDOWS_MATRIX: JSON.stringify({ shard: [...without(shard, 1), shard[0]] }) }), false, 'one shard twice, another missing');
-  for (const broken of ['', '{}', '{"shard":[]}']) assert.equal(required({ ...full, WINDOWS_MATRIX: broken }), false, `Windows matrix ${broken}`);
-  for (const broken of ['', '{}', '{"include":[]}']) for (const env of [full, linux]) assert.equal(required({ ...env, LINUX_MATRIX: broken }), false, `${env.LANE}: Linux matrix ${broken}`);
-  assert.equal(required({ ...full, LINUX_MATRIX: newest }), false, 'no Node 24.3.0');
 });

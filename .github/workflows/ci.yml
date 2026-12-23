@@ -21,7 +21,6 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       run: ${{ steps.pick.outputs.run }}
       windows: ${{ steps.pick.outputs.windows }}
-      windows_matrix: ${{ steps.pick.outputs.windows_matrix }}
       lane: ${{ steps.pick.outputs.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +36,6 @@ jobs:
           # with 7 Windows shards the slowest test files set the time, so more shards would gain nothing.
           newest='{"os":"ubuntu-latest","node":"24","shard":"1/2"},{"os":"ubuntu-latest","node":"24","shard":"2/2"}'
           oldest='{"os":"ubuntu-latest","node":"24.3.0","shard":"1/3"},{"os":"ubuntu-latest","node":"24.3.0","shard":"2/3"},{"os":"ubuntu-latest","node":"24.3.0","shard":"3/3"}'
-          windows_matrix='{"shard":["1/7","2/7","3/7","4/7","5/7","6/7","7/7"]}'
           every="{\"include\":[$newest,$oldest]}"
           linux="{\"include\":[$newest]}"
           # A missing, failed, or unexpected classifier result uses the full matrix.
@@ -58,7 +56,6 @@ jobs:
             echo "run=$run"
             echo "matrix=$matrix"
             echo "windows=$windows"
-            echo "windows_matrix=$windows_matrix"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -96,7 +93,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
+      matrix:
+        shard: ['1/7', '2/7', '3/7', '4/7', '5/7', '6/7', '7/7']
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,25 +167,21 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check Linux and Windows jobs
+        run: node .github/required-ci.mjs
         env:
+          GH_TOKEN: ${{ github.token }}
           CHANGES: ${{ needs.changes.result }}
           LANE: ${{ needs.changes.outputs.lane }}
           TEST: ${{ needs.test.result }}
-          LINUX_MATRIX: ${{ needs.changes.outputs.matrix }}
           WINDOWS: ${{ needs.windows-shard.result }}
-          WINDOWS_MATRIX: ${{ needs.changes.outputs.windows_matrix }}
-        run: |
-          echo "changes=$CHANGES lane=$LANE test=$TEST windows=$WINDOWS"
-          # A matrix job succeeds when every shard it was given passed, so the matrix itself must hold every shard of a run.
-          whole='length > 0 and (map(split("/") | map(tonumber)) | sort) == [range(1; length + 1) as $i | [$i, length]]'
-          linux() { jq -e --arg node "$1" "[.include[] | select(.os == \"ubuntu-latest\" and .node == \$node) | .shard] | $whole" <<< "$LINUX_MATRIX"; }
-          windows() { jq -e ".shard | $whole" <<< "$WINDOWS_MATRIX"; }
-          test "$CHANGES" = success
-          case "$LANE" in
-            skip)  test "$TEST" = skipped && test "$WINDOWS" = skipped ;;
-            linux) test "$TEST" = success && test "$WINDOWS" = skipped && linux 24 ;;
-            full)  test "$TEST" = success && test "$WINDOWS" = success && linux 24 && linux 24.3.0 && windows ;;
-            *)     echo "Unknown lane"; exit 1 ;;
-          esac
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
