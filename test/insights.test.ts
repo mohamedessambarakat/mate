@@ -6,6 +6,7 @@ import { loadProjects, validateConfig } from '../src/config.ts';
 import { resolveDispatch } from '../src/dispatch.ts';
 import { dueReleaseCheck } from '../src/health.ts';
 import { latencies, readHistory, sharedWords } from '../src/insights.ts';
+import { makeText } from '../src/checks.ts';
 import { VALIDATE_MESSAGE } from '../src/delivery.ts';
 import { lockPath } from '../src/paths.ts';
 import { home, taskDataDir } from '../src/paths.ts';
@@ -77,7 +78,7 @@ describe('a review runs on another model than the build', () => {
   });
 });
 
-describe('repeated corrections without a tag', () => {
+describe('repeated corrections without a check', () => {
   it('needs the problem in common, not the workflow words', () => {
     assert.deepEqual(sharedWords('The discount rounding drops a cent from the cart total', 'Cart total is a cent short: discount rounding'), ['cart', 'cent', 'discount', 'round', 'total']);
     assert.deepEqual(sharedWords('Please rebase the branch on main, run the tests and report done again', 'Rebase the branch on main, fix the failing tests and report done again'), []);
@@ -93,7 +94,7 @@ describe('repeated corrections without a tag', () => {
     assert.deepEqual(sharedWords(of(...half, 'kilo', 'lima', 'mango', 'tango', 'whisky'), of(...half, 'papa', 'quebec', 'romeo', 'sierra', 'yankee')), []);
   });
 
-  it("ignores what mate itself writes, offers only the matching correction's tag, and lists a pair once", () => {
+  it("ignores what mate itself writes, names the build that matched, and lists a pair once", () => {
     const { dir, env, health } = shop();
     try {
       for (const id of ['a', 'b', 'c', 'd']) saveTask(task(id, { mode: 'no-mistakes', status: 'done' }), env);
@@ -103,16 +104,15 @@ describe('repeated corrections without a tag', () => {
         return r.out;
       };
       for (const id of ['a', 'b']) assert.doesNotMatch(send(id, VALIDATE_MESSAGE), /Reads like/);
-      for (const id of ['c', 'd']) send(id, '[correction:cart-round] totals');
-      for (const id of ['a', 'b']) send(id, '[correction:sidebar-gap] margin');
-      assert.match(readFileSync(join(home(env), 'state', 'tasks', 'b', 'inbox', '002.msg'), 'utf8'), /Regression: sidebar-gap/);
+      const check = { id: 'x', kind: 'test' as const, says: 'Totals are rounded.', covers: [], from: [], state: 'waiting' as const, created: '' };
+      for (const id of ['a', 'b']) assert.doesNotMatch(send(id, makeText(check)), /Reads like/);
       assert.doesNotMatch(health().out, /Possible repeat/);
       send('a', 'The discount rounding drops a cent from the cart total');
-      assert.match(send('c', 'Cart total is a cent short: discount rounding'), /mate health shop tag <slug> a c/, "not a's unrelated sidebar-gap");
+      assert.match(send('c', 'Cart total is a cent short: discount rounding'), /Reads like a correction on a .*mate checks shop add --build c --from a --from c/);
       assert.match(send('b', 'Cart total is a cent short because of discount rounding'), /Reads like a correction on [ac] /, 'the other build, whatever the order of the names');
       assert.match(send('a', 'Cart total one cent short, discount rounding again'), /Reads like a correction on [bc] /);
       send('d', '[correction:cart-cents] Checkout shows coupon savings twice on mobile');
-      assert.match(send('b', 'Mobile checkout shows the coupon savings twice'), /mate health shop tag cart-cents b d/, 'the tag of the correction that matched');
+      assert.match(send('b', 'Mobile checkout shows the coupon savings twice'), /Reads like a correction on d /, 'a tag of the older way is no word of the problem');
       send('a', 'Discount rounding still drops a cent from the cart total');
       assert.equal(health().out.match(/Possible repeat in a and c/g)?.length, 1);
       assert.doesNotMatch(health().out, /Possible repeat in c and a/);
@@ -138,21 +138,21 @@ describe('repeated corrections without a tag', () => {
     }
   });
 
-  it('points at the earlier build when a message is sent and in health, and a tag settles it', () => {
+  it('points at the earlier build when a message is sent and in health, and one check for both settles it', () => {
     const { dir, env, health } = shop();
     try {
       for (const id of ['one', 'two', 'three']) saveTask(task(id, { mode: 'direct-PR', status: 'done', createdAt: `2026-01-0${id.length}T00:00:00.000Z` }), env);
       saveTask(task('one-review', { reviewOf: 'one', role: 'reviewer', reviewVerdict: 'fail', summary: 'FAIL - cart total is a cent short after discount rounding', createdAt: '2026-01-04T00:00:00.000Z' }), env);
       const sent = cli(env, ['send', 'two', 'The discount rounding drops a cent from the cart total']);
-      assert.match(sent.out, /Reads like a correction on one \(shared: cart, cent, discount, round, total\)\. If it is the same problem: mate health shop tag <slug> one two/);
+      assert.match(sent.out, /Reads like a correction on one \(shared: cart, cent, discount, round, total\)\. If it is the same problem, make it a check: mate checks shop add --build two --from one --from two/);
       assert.doesNotMatch(cli(env, ['send', 'three', 'Move the sidebar toggle to the header']).out, /Reads like/);
       assert.match(health().out, /Possible repeat in one and two/);
-      assert.match(health().out, /Repeated corrections 0/, 'a guess is never counted as a repeat');
-      assert.match(health('tag', 'cart-rounding', 'one', 'nope').err, /Expected builds of this project: nope/);
-      assert.equal(getTask('one', env)?.corrections, undefined, 'nothing is tagged when one id is wrong');
-      const tagged = health('tag', 'cart-rounding', 'one', 'two').out;
-      assert.match(tagged, /cart-rounding x2/);
-      assert.doesNotMatch(tagged, /Possible repeat/);
+      assert.match(health().out, /0 active, 0 waiting/, 'a guess is never recorded');
+      const add = (...from: string[]) => cli(env, ['checks', 'shop', 'add', '--kind', 'question', '--says', 'The cart total is right to the cent.', '--covers', 'a.txt', ...from.flatMap((f) => ['--from', f])]);
+      assert.match(add('one', 'three').out, /Tell the user/);
+      assert.match(health().out, /Possible repeat in one and two/, 'a check from other builds does not settle it');
+      assert.equal(cli(env, ['checks', 'shop', 'add', '--same-as', 'the-cart-total-is-right', '--from', 'two']).code, 0);
+      assert.doesNotMatch(health().out, /Possible repeat/);
     } finally {
       cleanup(dir);
     }
@@ -284,9 +284,10 @@ describe('a health report with a part it cannot read', () => {
     const { dir, env, health } = shop();
     try {
       saveTask(task('survey', { title: 'Release verification', role: 'enduser', kind: 'survey', baseSha: 'abc' }), env);
-      const r = health('correction', 'cart-rounding');
+      saveTask(task('landed', { mode: 'direct-PR', merge: merged('f'.repeat(40)) }), env);
+      const r = health('revert', 'landed');
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /cart-rounding x1/);
+      assert.match(r.out, /Reverts 1 /);
       assert.match(r.out, /Release survey survey at abc\nIts report is missing/);
     } finally {
       cleanup(dir);

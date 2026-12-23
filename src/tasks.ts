@@ -96,7 +96,11 @@ export interface Task {
   reviewHead?: string;
   /** A review of only what changed since this commit, which had a full review of the same role before (reviews.ts). */
   reviewSince?: string;
+  /** Tags of the way corrections were kept before checks.ts, which reads them once. Nothing sets them now. */
   corrections?: string[];
+  /** A review: the checks its brief asks about, and what it answered (checks.ts). */
+  asks?: string[];
+  answers?: Record<string, import('./checks.ts').Answer>;
   reviewVerdict?: 'internal' | 'ui' | 'pass' | 'fail';
   /** A failed review's report, kept from the moment it was made: a crashed, abandoned or malformed review has none. */
   findings?: string;
@@ -133,6 +137,8 @@ export interface Task {
   merge?: MergeRecord;
   /** How many status-file lines this record has taken in (see report.ts). */
   statusSeen?: number;
+  /** When the user last typed into its tab, until the crew member has told mate what they said (squad.ts applyHook). */
+  userTyped?: string;
   /** When the crew member's current turn began (Claude Code's prompt hook): a status line after it reports this turn. */
   turnStartedAt?: string;
   status: Status;

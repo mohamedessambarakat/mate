@@ -1,5 +1,6 @@
 import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead } from './landing.ts';
+import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
 import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -39,7 +40,7 @@ import { settingsTrustProblem } from './trust.ts';
 import { claudeWindow, clearOrphanRotation, compactAt, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
-import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
+import { appendStatus, describeStatus, declaredWait, formatStatusLine, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
 import { processStarted } from './session.ts';
 import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
@@ -144,7 +145,7 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - [correction:short-technical-slug] <findings>". Reuse existing project slugs for the same behavior. For repeat failures check the regression test actually fails before the fix and passes after it.`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? 'For PASS use "PASS - UI - <evidence>" for any user-facing impact or "PASS - INTERNAL - <evidence>" otherwise.' : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - <findings>".`);
     }
     const verdict = codeReview && t.reviewHead ? 'PASS - UI - <evidence> or PASS - INTERNAL - <evidence>' : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
@@ -160,6 +161,8 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
   }
   parts.push(`## Project notes (hard rules)\n\n${notes?.trim() || 'None.'}`);
   parts.push(`## Brief\n\n${brief.trim()}`);
+  const own = ownChecks(t, env);
+  if (own.length) parts.push(`## Checks this build must add\n\n${own.map(makeText).join('\n\n')}`);
   if (t.followUps.length) {
     if (t.summary) parts.push(`## Your previous run ended with\n\n${t.summary}`);
     parts.push(`## Follow-ups from mate (newest last)\n\n${t.followUps.map((m, i) => `${i + 1}. ${m.trim()}`).join('\n')}`);
@@ -367,6 +370,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     input = { ...input, brief: own.brief };
     reviewSince = own.since;
   }
+  // The user's earlier corrections this review has to answer (checks.ts), whoever wrote its brief.
+  const owed: Owed[] = built && target ? owedChecks(built, target, env).owed.filter((o) => o.role === role?.name) : [];
+  if (owed.length) input = { ...input, brief: `${input.brief.trim()}\n\n${askSection(owed, target as string)}` };
   const wanted = { ...input, ...(role?.category && !ownProfile ? { category: role.category } : {}), ...(built ? { builder: { agent: built.agent, model: built.model } } : {}) };
   const dispatched = resolveDispatch(wanted, config, {
     headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
@@ -461,7 +467,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (input.review) {
       const parent = requireTask(input.review, env);
       if (parent.status === 'closed' || parent.status === 'closing') throw new Error(`Task ${parent.id} is ${parent.status}; there is nothing left to review`);
-      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead || parent.handoff ? target : reviewHead(parent), ...(reviewSince ? { reviewSince } : {}) };
+      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead || parent.handoff ? target : reviewHead(parent), ...(reviewSince ? { reviewSince } : {}), ...(owed.length ? { asks: owed.map((o) => o.check.id) } : {}) };
       if ((parent.remote || parent.riskRouted) && !parent.prHead) throw new Error('Wait for the accepted PR ready line before review.');
       if ((parent.prHead || parent.handoff) && parent.repo) {
         // Independent reviewers can run checks concurrently without touching each other's files.
@@ -508,6 +514,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       ...(task.mode ? [`deliver: ${task.mode}${task.risk ? `, ${task.risk} risk` : ''} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
       ...(built ? [`builder: ${built.agent}${built.model ? ` ${built.model}` : ''}${familyOf(agent, config) !== familyOf(built.agent, config) ? ', another model family' : built.model && task.model && task.model !== built.model ? ', another model of the same family' : ', the same model family: this review is only as independent as its fresh session'}`] : []),
+      ...(owed.length ? [`checks:  ${owed.map((o) => o.check.id).join(', ')} (this review must answer each)`] : []),
       ...(machine ? [`machine: ${machine} (its tab opens there and runs mate's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
@@ -1071,12 +1078,26 @@ function reportPatch(status: Task['status'], summary: string): Partial<Task> {
 
 interface HookPayload {
   session_id?: string;
+  /** The prompt hook: the text that starts the turn. */
+  prompt?: string;
   last_assistant_message?: string;
   error?: string;
   error_type?: string;
   transcript_path?: string;
   stop_hook_active?: boolean;
 }
+
+/** The status key a crew member tells mate with what the user typed into its tab. */
+export const USER_SAID = 'user-said';
+
+/** Whether a prompt was typed into the tab by the user: not the brief, a follow-up, mate's doorbell, another session's message or a bare command. */
+function typedByUser(id: string, prompt: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  const said = prompt?.trim();
+  if (!said || /^(?:mate: |Follow-up from mate:|Read the file .+ and follow the instructions in it exactly\.$|<[a-z][\w-]*[\s>]|\/\S+$)/.test(said)) return false;
+  return !existsSync(promptFile(id, env)) || readFileSync(promptFile(id, env), 'utf8').trim() !== said;
+}
+
+const SAID_REASON = `The user typed into this tab, and mate did not see it. Tell mate first, in one plain sentence without names, personal data or secrets: ${reportCommand()} note --key ${USER_SAID} "<what they asked for or said was wrong>".`;
 
 /**
  * A Claude Code hook in a crew member (`mate _hook prompt|stop`). Returns what to print: on a stop whose turn did not
@@ -1091,7 +1112,9 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   const session = payload.session_id;
   if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !runsCodex(cur, env) ? null : { sessionId: session }), env);
   if (name === 'prompt') {
-    mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString() } : null), env);
+    const now = new Date().toISOString();
+    const typed = typedByUser(id, payload.prompt, env);
+    mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: now, ...(typed ? { userTyped: now } : {}) } : null), env);
     return '';
   }
   if (name === 'stop-failure') {
@@ -1108,6 +1131,14 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   // A status line this turn (mate report, or appended by hand) counts as the turn's report when it ends the turn or declares a wait.
   ingestStatus(id, env);
   const filed = eventsThisTurn(requireTask(id, env), env).filter((e) => e.state !== 'note' && e.state !== 'resolved').at(-1);
+  // What the user typed here counts as said to mate, so the turn does not end before mate has it.
+  const typed = requireTask(id, env).userTyped;
+  let told = !typed || readStatus(id, env).some((e) => e.key === USER_SAID && e.at !== null && e.at >= Math.floor(Date.parse(typed) / 1000));
+  if (!told && payload.stop_hook_active) {
+    appendStatus(id, formatStatusLine('note', 'the user typed into this tab, and the crew member did not say what: read it there', { key: USER_SAID }), env);
+    told = true;
+  }
+  if (typed && told) mutateTask(id, () => ({ userTyped: undefined }), env);
   const filedEnds = Boolean(filed && ((TERMINAL_VERBS as readonly string[]).includes(filed.state) || filed.state === 'paused'));
   mutateTask(
     id,
@@ -1116,8 +1147,9 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
       if (!payload.stop_hook_active) {
         // Only a Claude crew member can message a Claude lead; a Codex one reports through its status file alone.
         const messaged = !cur.mateAddress || runsCodex(cur, env) || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
-        if (!messaged || (!report && !filedEnds)) {
-          out = JSON.stringify({ decision: 'block', reason: reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress) });
+        const ended = messaged && (Boolean(report) || filedEnds);
+        if (!ended || !told) {
+          out = JSON.stringify({ decision: 'block', reason: [told ? '' : SAID_REASON, ended ? '' : reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress), told || !ended ? '' : 'Then end with your STATUS line again.'].filter(Boolean).join(' ') });
           return null;
         }
       }
@@ -1271,6 +1303,11 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (t.handoff && t.deliveredFor !== t.handoff) lines.push(`handoff: ${t.handoff}${t.checks?.head !== t.handoff ? ' - not started yet' : t.checks.returned ? ' - its findings went back to the crew member' : ' - pipeline and reviews under way'}`);
   if (t.checks?.head === t.handoff && t.checks?.problem) lines.push(`problem: ${t.checks.problem}`);
   if (t.mode && accepted) lines.push(...reviewLines(t, accepted, env));
+  if (t.mode && accepted && !t.merge && t.status !== 'closed') {
+    const { owed, broken } = owedChecks(t, accepted, env);
+    const answered = (o: Owed): Task | undefined => reviewsOf(t, env).filter((r) => (r.role ?? 'reviewer') === o.role && r.answers?.[o.check.id]).at(-1);
+    lines.push(...owed.map((o) => `check:   ${o.check.id} - ${answered(o) ? `${answered(o)!.answers![o.check.id]!.pass ? 'pass' : 'FAIL'} (${answered(o)!.id})` : `${o.prove ? 'to be proven' : 'to be answered'} by the ${o.role} review`}: ${o.check.says}`), ...broken.map((b) => `check:   REMOVED by this build: ${b}`));
+  }
   const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
   if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})${t.merge.reviewed ? `; the review looked at ${t.merge.reviewed}` : ''}`);

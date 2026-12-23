@@ -3,12 +3,12 @@ import { backlogActive, findItem, holdActive } from './backlog.ts';
 import { changeComparer, ownPaths } from './carry.ts';
 import { closeMember } from './close.ts';
 import { isSatellite, loadConfig } from './config.ts';
-import { correctionKey, regressionInstruction, regressionKeys } from './corrections.ts';
+import { owedChecks, tooLate, type CheckRole } from './checks.ts';
 import { returnMessage, VALIDATE_MESSAGE } from './delivery.ts';
 import { withLock } from './fsx.ts';
 import { handoffHead } from './landing.ts';
 import { lockPath } from './paths.ts';
-import { docsOnly, highRisk, reviewsOf, roleOf, roundLimit, touchesUi, verdictOf } from './reviews.ts';
+import { docsOnly, highRisk, reviewsOf, roleOf, roundLimit, standingReview, touchesUi, verdictOf } from './reviews.ts';
 import { isActive, memberRun, sendFollowUp, spawnMember } from './squad.ts';
 import { pendingMessages, sendMessage } from './steer.ts';
 import { FINISHED, getTask, listTasks, logFile, mutateTask, requireTask, runnerAlive, type Task } from './tasks.ts';
@@ -75,11 +75,8 @@ function returnFindings(t: Task, reviews: Task[], heads: string[], env: NodeJS.P
   const first = Math.min(...failed.map((r) => Date.parse(r.timings?.done ?? r.updatedAt)));
   if (mine.some((r) => isActive(r) && !r.findings) && now - first < reviewWaitMs(env)) return [];
   if (held(t, env)) return [];
-  const keys = [...new Set(failed.flatMap((r) => correctionKey(r.findings!) ?? []))];
-  const again = regressionKeys(t, env).filter((k) => keys.slice(1).includes(k)).map(regressionInstruction);
   const text = returnMessage(failed.at(-1)!.reviewHead!, failed.map((r) => ({ id: `${r.id} (${roleOf(r)})`, text: r.findings! })));
-  // The leading tag lets the message count as the correction it is (steer.ts).
-  if (!instruct(t, [`${keys[0] ? `[correction:${keys[0]}] ` : ''}${text}`, ...again].join('\n'), env)) return [];
+  if (!instruct(t, text, env)) return [];
   note(t, { returned: new Date(now).toISOString() }, env);
   for (const r of failed) mutateTask(r.id, (cur) => ({ updatedAt: cur.updatedAt, relayed: true }), env);
   const out = [`Sent the findings of ${failed.map((r) => r.id).join(', ')} back to ${t.id}.`];
@@ -99,14 +96,19 @@ function missingReviews(t: Task, reviews: Task[], target: string, env: NodeJS.Pr
   const exempt = own && docsOnly(own.paths) && docsOnly(own.history) && !highRisk(t, own.paths, env);
   const userFacing = (own && touchesUi(own.paths)) || reviews.some((r) => r.reviewVerdict === 'ui');
   const same = changeComparer(t);
-  return ['reviewer', 'enduser'].filter((role) => {
-    if (role === 'enduser' ? !userFacing : exempt) return false;
+  // A check of the user's that applies needs its review, whatever the change is. One added since the reviews began does not.
+  const asked = (role: CheckRole): boolean => {
+    const began = standingReview(reviews, 'reviewer', target, same).review ?? standingReview(reviews, 'enduser', target, same).review;
+    return owedChecks(t, target, env).owed.some((o) => o.role === role && !tooLate(o, began));
+  };
+  return (['reviewer', 'enduser'] satisfies CheckRole[]).filter((role) => {
     if (latest(reviews, role, target)) return false;
     const ofHandoff = latest(reviews, role, t.handoff as string);
     // The review of the handoff is still going, failed, or ended without a verdict (the lead looks at that one).
     if (ofHandoff && (!verdictOf(ofHandoff) || verdictOf(ofHandoff) === 'fail')) return false;
     const last = reviews.filter((r) => roleOf(r) === role && verdictOf(r)).at(-1);
-    return !(last && verdictOf(last) !== 'fail' && same(last.reviewHead ?? '', target));
+    if (last && verdictOf(last) !== 'fail' && same(last.reviewHead ?? '', target)) return false;
+    return (role === 'enduser' ? userFacing : !exempt) || asked(role);
   });
 }
 

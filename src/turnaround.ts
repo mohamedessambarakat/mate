@@ -153,7 +153,7 @@ export function routineBaseline(env: NodeJS.ProcessEnv): string {
     `Confirmed under 15 minutes across the whole cohort: ${totals.filter(ms => ms < 15 * 60_000).length}/${sample.length} (includes tasks still awaiting a measurement)`,
     `Unmerged: ${sample.length - merged.length}; merged without measurable request duration: ${merged.length - totals.length}; merged with unresolved user waits: ${duration.filter(d => d.total !== undefined && d.open).length}`,
     `Observed interruptions: ${controls} control interrupts, ${duration.reduce((n, d) => n + d.waits, 0)} user waits`,
-    `Observed rework signals: ${corrections} tagged correction sends, ${failedReviews} failed reviews (may overlap)`,
+    `Observed rework signals: ${corrections} corrections by the user, ${failedReviews} failed reviews (may overlap)`,
     `Post-merge across ${merged.length} merged builds: ${outcomes.filter(o => o.clean).length} confirmed clean, ${outcomes.filter(o => !o.clean && !o.incidents.size).length} unknown`,
     ...INCIDENTS.map(incident => `  ${incident}: ${outcomes.filter(o => o.incidents.has(incident)).length} confirmed of ${merged.length} merged`),
   ].join('\n');

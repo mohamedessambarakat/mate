@@ -1,4 +1,4 @@
-import { correctionKey } from './corrections.ts';
+import { owedChecks, takeAnswers } from './checks.ts';
 import { riskyRefusal } from './risky.ts';
 import { standingApprovals } from './preapproval.ts';
 import { existsSync } from 'node:fs';
@@ -68,6 +68,12 @@ export function reviewHead(t: Task): string | undefined {
   return head;
 }
 
+/** The commit a build's work is at when nothing in its worktree is uncommitted, else undefined. */
+export function cleanCommit(t: Task): string | undefined {
+  if (!t.repo || !t.worktree || t.remote || !existsSync(t.worktree)) return;
+  return dirtyEntries(t).length ? undefined : worktreeHead(t);
+}
+
 /** What a live PR read gives the done gate; null when it could not be read (which does not refuse). */
 export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; headRefName?: string } | null;
 
@@ -86,13 +92,22 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
  * recorded as prHead, the one commit mate merge will merge.
  */
 export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.ProcessEnv = process.env): Partial<Task> {
+  const patch = readDone(t, note, peek, env);
+  const head = t.reviewOf ? undefined : patch.handoff ?? patch.prHead ?? patch.localDoneHead;
+  // The merge refuses this too; here its builder hears it before any review starts.
+  const broken = head ? owedChecks(t, head, env).broken : [];
+  if (broken.length) throw new Error(`done refused: this build takes away what the user asked to keep: ${broken.join('; ')}. Put it back under the same name, then report done again. If it really has to go, report needs-decision.`);
+  return patch;
+}
+
+function readDone(t: Task, note: string, peek: PrPeek | undefined, env: NodeJS.ProcessEnv): Partial<Task> {
   if (t.reviewOf && t.reviewHead) {
     const parent = requireTask(t.reviewOf, env);
     // A reviewer with its own checkout answers for the commit it was given, wherever the build is by now: the merge gate decides what that covers.
     const checkout = t.leased ? { ...t, prHead: t.reviewHead } : parent;
     if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
-    const key = note.startsWith('FAIL - ') && correctionKey(note);
-    return { reviewVerdict: reviewResult(t, note), findings: /^FAIL\b/.test(note) ? note : undefined, ...(key ? { corrections: [...new Set([...(t.corrections ?? []), key])] } : {}) };
+    const answers = takeAnswers(t, parent, note, env);
+    return { reviewVerdict: reviewResult(t, note), findings: /^FAIL\b/.test(note) ? note : undefined, ...(Object.keys(answers).length ? { answers } : {}) };
   }
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
   const claim = classifyDone(t.mode, note);
@@ -403,9 +418,10 @@ export function touchedPaths(clone: string, before: string, head: string): strin
  * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
  * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
- * branch and moves the default branch together. Returns one line, and adds the reviews it relied on to `relied`; throws with the refusal.
+ * branch and moves the default branch together. Returns one line, and adds the reviews it relied on to `relied` and what they leave
+ * worth saying to `notes`; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = [], relied: Task[] = []): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = [], relied: Task[] = [], notes: string[] = []): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -452,7 +468,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, 
       const risky = riskyRefusal(branch, t.id, paths, project?.riskyPaths, standingApprovals(project));
       if (risky) throw new Error(risky);
     }
-    relied.push(...assertReviewed(t, head, env, paths, !selfMerge, history, before));
+    relied.push(...assertReviewed(t, head, env, paths, !selfMerge, history, before, notes));
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);

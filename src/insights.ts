@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { correctionKey, withoutInstruction } from './corrections.ts';
 import { isRoutineMessage } from './delivery.ts';
 import { assertConfigSafe } from './git.ts';
 import { taskDir } from './paths.ts';
@@ -37,6 +36,9 @@ function shared(x: Set<string>, y: Set<string>): string[] {
 /** The build a task's corrections belong to: a review speaks about the build it read. */
 const buildOf = (t: Task): string => t.reviewOf ?? t.id;
 
+/** A line older versions of mate added to a message themselves. */
+const withoutInstruction = (text: string): string => text.replace(/^Regression: [a-z0-9-]+ - add or strengthen a test in the normal suite\..*$/gm, '');
+
 /** What was sent back on a task: a failed review's findings, or the messages steering a build. Read where they already are, never copied. */
 function corrections(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (t.reviewOf) return t.reviewVerdict === 'fail' && t.summary ? [t.summary] : [];
@@ -54,7 +56,6 @@ function corrections(t: Task, env: NodeJS.ProcessEnv): string[] {
 interface Correction {
   build: string;
   words: Set<string>;
-  tag?: string;
 }
 
 /** Every pair is compared, so only the latest corrections of a project count. */
@@ -66,24 +67,18 @@ function readCorrections(tasks: Task[], env: NodeJS.ProcessEnv): Correction[] {
     .flatMap((t) => corrections(t, env).map((text) => ({ build: buildOf(t), text: withoutInstruction(text).trim() })))
     .filter((c) => !isRoutineMessage(c.text))
     .slice(-MAX_CORRECTIONS)
-    .map((c) => {
-      const tag = correctionKey(c.text);
-      return { build: c.build, words: words(c.text), ...(tag ? { tag } : {}) };
-    });
+    .map((c) => ({ build: c.build, words: words(c.text) }));
 }
 
 export interface Repeat {
   builds: [string, string];
   shared: string[];
-  /** The tag one of the two corrections already carries. */
-  tag?: string;
 }
 
 function repeat(a: Correction, b: Correction): Repeat | null {
-  if (a.build === b.build || (a.tag && b.tag)) return null;
+  if (a.build === b.build) return null;
   const both = shared(a.words, b.words);
-  const tag = a.tag ?? b.tag;
-  return both.length ? { builds: [a.build, b.build].sort() as [string, string], shared: both, ...(tag ? { tag } : {}) } : null;
+  return both.length ? { builds: [a.build, b.build].sort() as [string, string], shared: both } : null;
 }
 
 /** An earlier correction on another build of the project that reads like `text`, the latest first. */
@@ -97,9 +92,8 @@ export function repeatOf(build: string, text: string, tasks: Task[], env: NodeJS
   return null;
 }
 
-/** Pairs of builds corrected for what reads like the same problem, leaving out pairs a shared tag already links. */
-export function possibleRepeats(tasks: Task[], env: NodeJS.ProcessEnv): Repeat[] {
-  const tags = (build: string): string[] => tasks.filter((t) => buildOf(t) === build).flatMap((t) => t.corrections ?? []);
+/** Pairs of builds corrected for what reads like the same problem, leaving out pairs that came to one check (`known`: the builds of each). */
+export function possibleRepeats(tasks: Task[], env: NodeJS.ProcessEnv, known: readonly (readonly string[])[] = []): Repeat[] {
   const found = new Map<string, Repeat>();
   const all = readCorrections(tasks, env);
   all.forEach((later, i) => {
@@ -108,7 +102,7 @@ export function possibleRepeats(tasks: Task[], env: NodeJS.ProcessEnv): Repeat[]
       if (hit && !found.has(hit.builds.join(' '))) found.set(hit.builds.join(' '), hit);
     }
   });
-  return [...found.values()].filter((r) => !tags(r.builds[0]).some((tag) => tags(r.builds[1]).includes(tag)));
+  return [...found.values()].filter((r) => !known.some((builds) => r.builds.every((b) => builds.includes(b))));
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;

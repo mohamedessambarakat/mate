@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { runAffectedTests } from './features.ts';
+import { addCheck, checksText, dropCheck } from './check-commands.ts';
 import { health } from './health.ts';
 import { recordEvidence } from './evidence.ts';
 import { markRequest, recordOutcome, routineBaseline, startRequest } from './turnaround.ts';
@@ -92,7 +93,14 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     --approved-round: the user said yes to another review after two failed rounds;
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
-  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | correction <slug> | tag <slug> <task-id>... | escaped <slug> | protect <slug> <check-id> | revert <task-id>]
+  mate checks [<project>] [--all]                  what your corrections became: the checks later builds of a project must pass (/check adds one)
+  mate checks <project> add --kind test|lint|browser|question --says <one sentence> --covers <file or folder>... [--build <id>] [--how <text>]
+            [--from <id>]... [--same-as <check> | --different]
+                                                    record one. --build is the open build that proves it: a test, lint rule or browser check must
+                                                    fail on the version you corrected and pass on the fix (--from: where it was wrong, when that is
+                                                    another build; --same-as strengthens or widens a check; --different: it only reads like another)
+  mate checks <project> drop <check> [--once]      remove one at once, on your word (--once: you said just this once); the record stays
+  mate health <project> [release [--dry-run] | repair <survey-id> <slug> | revert <task-id>]
                                                     local quality history, release survey and confirmed repairs
   mate timing <id>                                 local task milestones and elapsed time
   mate timing start [--routine] [--defer-brief]    record request and briefing start, print token for spawn --request
@@ -155,7 +163,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'test-setup', 'spawn', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'test-setup', 'spawn', 'checks', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
@@ -228,14 +236,14 @@ function noAgents(env: NodeJS.ProcessEnv): boolean {
 }
 
 /** Commands that act and then start queued work (or read a setting): a broken config.json refuses them before they act, not halfway. */
-const NEEDS_CONFIG = new Set(['health', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'close', 'hold']);
+const NEEDS_CONFIG = new Set(['checks', 'health', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'close', 'hold']);
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only mate may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['health', 'setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'test-setup', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+const MANAGING = new Set(['checks', 'health', 'setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'verify', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'test-setup', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief', 'setup']);
-const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
+const readOnlyOk = (cmd: string, sub: string | undefined, next?: string): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'checks' && (next === undefined || next.startsWith('-'))) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const internal = argv[0]?.startsWith('_') ?? false;
@@ -345,7 +353,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (crew) {
     throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only mate can ${bare ? 'start a session' : cmd}. Report back with mate report instead.`);
   }
-  if (managing && !readOnlyOk(cmd, rest[0])) {
+  if (managing && !readOnlyOk(cmd, rest[0], rest[1])) {
     // One controlling session per home: another Claude session that does not hold the session lock is read-only.
     const refusal = controlRefusal(env);
     if (refusal) throw new Error(refusal);
@@ -612,6 +620,39 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(text);
+      return 0;
+    }
+
+    case 'checks': {
+      const { values, positionals } = parse(rest, {
+        all: { type: 'boolean' },
+        kind: { type: 'string' },
+        says: { type: 'string' },
+        how: { type: 'string' },
+        covers: { type: 'string', multiple: true },
+        build: { type: 'string' },
+        from: { type: 'string', multiple: true },
+        'same-as': { type: 'string' },
+        different: { type: 'boolean' },
+        once: { type: 'boolean' },
+      });
+      const [project, action, id, ...extra] = positionals;
+      if (project !== undefined && action === 'add' && id === undefined) {
+        const input = {
+          kind: values.kind as string | undefined,
+          says: values.says as string | undefined,
+          how: values.how as string | undefined,
+          covers: values.covers as string[] | undefined,
+          build: values.build === undefined ? undefined : resolveId(values.build as string, env),
+          from: (values.from as string[] | undefined)?.map((f) => resolveId(f, env)),
+          sameAs: values['same-as'] as string | undefined,
+          different: Boolean(values.different),
+        };
+        for (const line of addCheck(project, input, env)) out(line);
+      } else if (project !== undefined && action === 'drop' && id !== undefined && !extra.length) {
+        for (const line of dropCheck(project, id, Boolean(values.once), env)) out(line);
+      } else if (action === undefined) out(checksText(project, Boolean(values.all), env));
+      else throw new Error('checks takes a project, then nothing, add or drop <check> (see mate help)');
       return 0;
     }
 

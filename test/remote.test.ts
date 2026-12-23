@@ -178,6 +178,17 @@ describe('remote crew members: a build on the machine, end to end', () => {
       syncRemote(w.env);
       assert.equal(getTask(id, w.env)!.remote!.pending, 0);
 
+      // A correction becomes a check: the build hears of it on its machine, and the review here answers it.
+      const changed = git(w.clone, 'diff', '--name-only', done.baseSha as string, head).trim().split('\n')[0]!;
+      const check = (kind: string, says: string) => cli(w.env, ['checks', 'repo', 'add', '--kind', kind, '--says', says, '--covers', changed, '--build', id]);
+      const asTest = check('test', 'The output has one line.');
+      assert.equal(asTest.code, 0, asTest.err);
+      const told = (await import('node:fs')).readdirSync(inboxDir).filter((f) => f.endsWith('.msg'));
+      assert.match(readFileSync(join(inboxDir, told[0]!), 'utf8'), new RegExp(`becomes the check "the-output-has-one-line"[\\s\\S]*commit ${head}`));
+      assert.equal(cli(w.env, ['checks', 'repo', 'drop', 'the-output-has-one-line', '--once']).code, 0);
+      assert.equal(check('question', 'The words are friendly.').code, 0);
+      assert.match(cli({ ...w.env, ...JSON.parse(w.env.FAKE_HC_ENV as string), MATE_HOME: w.satHome }, ['checks', 'repo']).err, /satellite home/);
+
       // Merge it on green, then close: the Mac's worktree goes back to its pool.
       writeFileSync(w.prFile, JSON.stringify(prState(head, done.branch as string)));
       assert.equal(cli(w.env, ['add', w.source, '--name', 'repo', '--yolo']).code, 0);
@@ -187,7 +198,8 @@ describe('remote crew members: a build on the machine, end to end', () => {
       const reviewer = await waitFor(review, w.env, ['done', 'failed']);
       assert.equal(reviewer.reviewHead, head);
       assert.equal(git(reviewer.cwd, 'rev-parse', 'HEAD').trim(), head);
-      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env);
+      assert.throws(() => reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env), /asks about the-words-are-friendly/);
+      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output [check:the-words-are-friendly pass]', {}, w.env);
       const closed = cli(w.env, ['close', review]);
       assert.equal(closed.code, 0, closed.err);
       reviewed(w.env, id, false);

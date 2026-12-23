@@ -8,7 +8,7 @@ import { recordGreenChecks } from '../src/timing.ts';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BRIEF, openPr, prProject, seed } from './safety-fixture.ts';
-import { cleanup, cli, fakeGhEnv, makeHome, waitFor } from './helpers.ts';
+import { cleanup, cli, fakeGhEnv, makeHome, makeRepo, waitFor } from './helpers.ts';
 
 it('shows observed lifecycle milestones in order, with separate overlapping work', t => {
   const { dir, env } = makeHome();
@@ -71,20 +71,22 @@ it('only records a green check observation for the accepted PR revision', t => {
   assert.match(cli(env, ['timing', id]).out, /Green CI first observed/);
 });
 
-it('tracks explicit corrections and validation separately from generic follow-ups', t => {
+it('tracks corrections that became checks and validation separately from generic follow-ups', t => {
   const { dir, env } = makeHome();
   t.after(() => cleanup(dir));
   const id = 'build';
-  seed(env, id, { mode: 'no-mistakes', status: 'done' });
-  for (const message of ['please check again', '--validate', '[correction:layout] first', '[correction:layout] again']) {
-    const r = cli(env, ['send', id, message]);
+  assert.equal(cli(env, ['add', makeRepo(join(dir, 'shop'))]).code, 0);
+  seed(env, id, { mode: 'no-mistakes', status: 'done', project: 'shop' });
+  const check = (says: string) => ['checks', 'shop', 'add', '--kind', 'question', '--says', says, '--covers', 'a.txt', '--build', id];
+  for (const args of [['send', id, 'please check again'], ['send', id, '--validate'], check('The layout has no gap.'), check('Every price shows its currency.')]) {
+    const r = cli(env, args);
     assert.equal(r.code, 0, r.err);
   }
   const result = cli(env, ['timing', id]);
   assert.equal(result.code, 0, result.err);
   assert.match(result.out, /Validation request recorded/);
-  assert.match(result.out, /First tagged correction sent/);
-  assert.match(result.out, /Latest tagged correction sent \(2 total\)/);
+  assert.match(result.out, /First correction recorded/);
+  assert.match(result.out, /Latest correction recorded \(2 total\)/);
   assert.doesNotMatch(result.out, /please check again|layout/);
 });
 

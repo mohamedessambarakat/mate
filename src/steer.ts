@@ -1,4 +1,3 @@
-import { correctionKey, regressionInstruction, regressionKeys } from './corrections.ts';
 import { repeatOf } from './insights.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -326,13 +325,8 @@ export function sendMessage(
   syncRemote(env, Date.now(), id);
   let t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}: there is nobody to steer`);
-  const key = t.mode && correctionKey(message);
-  if (key) {
-    t = mutateTask(id, cur => ({ corrections: [...new Set([...(cur.corrections ?? []), key])] }), env);
-    if (regressionKeys(t, env).includes(key)) message += '\n' + regressionInstruction(key);
-  }
   // Read before the message is written, so it is compared with earlier ones only.
-  const seen = t.mode && !key ? repeatOf(id, message, listTasks(env).filter((o) => o.project === t.project), env) : null;
+  const seen = t.mode ? repeatOf(id, message, listTasks(env).filter((o) => o.project === t.project), env) : null;
   let file: string;
   const out: string[] = [];
   if (t.remote) {
@@ -350,19 +344,8 @@ export function sendMessage(
       out.push(`Closed the open item [${key}].`);
     }
   }
-  if (opts.validation || key) {
-    mutateTask(id, cur => {
-      const at = new Date().toISOString();
-      const timings = { ...cur.timings };
-      if (opts.validation) timings.validation = at;
-      else {
-        const prior = timings.corrections;
-        timings.corrections = { count: (prior?.count ?? 0) + 1, first: prior?.first ?? at, latest: at };
-      }
-      return { timings };
-    }, env);
-  }
-  if (seen) out.push(`Reads like a correction on ${seen.builds.find((b) => b !== id)} (shared: ${seen.shared.join(', ')}). If it is the same problem: mate health ${t.project} tag ${seen.tag ?? '<slug>'} ${seen.builds.join(' ')}`);
+  if (opts.validation) mutateTask(id, (cur) => ({ timings: { ...cur.timings, validation: new Date().toISOString() } }), env);
+  if (seen) out.push(`Reads like a correction on ${seen.builds.find((b) => b !== id)} (shared: ${seen.shared.join(', ')}). If it is the same problem, make it a check: mate checks ${t.project} add --build ${id} ${seen.builds.map((b) => `--from ${b}`).join(' ')} ...`);
   const r = ring(t, env, runner);
   if (r.outcome === 'rung') out.push(`Rang ${id}'s terminal; it acknowledges by moving the message into handled/.`);
   else if (r.outcome === 'later') {

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeAway, readAway } from './away.ts';
 import { isCmdShim, resolveExecutable } from './command.ts';
+import { loadChecks, orphans } from './checks.ts';
 import { configProblem, loadConfig, loadProjects, memoryFolder } from './config.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { ghPath, runGh } from './github.ts';
@@ -250,6 +251,8 @@ export function sessionDigest(env: NodeJS.ProcessEnv, opts: { payloadSession?: s
   const away = readAway(env);
   if (away) sections.push(`${describeAway(away)}\nRead the ${away.mode === 'afk' ? '/afk' : '/quiet'} skill and skills/agent/away-quiet-supervision.md before acting.`);
   sections.push(fleetState(env));
+  const left = loadProjects(env).flatMap((p) => orphans(loadChecks(p.name, env), env).map((c) => `- ${p.name}: ${c.id} ("${c.says}")`));
+  if (left.length) sections.push(`CORRECTIONS NOBODY MAKES REAL (no open build adds their check; read corrections.md: give each to a build, or ask the user whether to drop it):\n${left.join('\n')}`);
   if (locked && backlogActive(env)) {
     // A close whose backlog half failed is replayed here too, not only at the next spawn or close.
     try {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { checkFeatureEvidence } from './features.ts';
-import { checkRegressions } from './corrections.ts';
+import { openChecks, owedChecks, tooLate, type CheckRole } from './checks.ts';
 import { changeComparer, differenceCommand, ownPaths } from './carry.ts';
 import { loadProjects } from './config.ts';
 import { taskSections } from './delivery.ts';
@@ -137,24 +137,30 @@ export function reviewLines(t: Task, head: string, env: NodeJS.ProcessEnv): stri
  * marked high risk or a review was asked for. Its evidence is still checked. `history` is what its commits touch: code that was
  * added and removed again lands in the history, so it is reviewed too. A review and evidence from another commit count only while
  * the build's own change is identical there (carry.ts); `tip` is the commit it lands on, when the caller knows it. Returns the
- * reviews it relied on.
+ * reviews it relied on, and adds what is worth a line to `notes`. The user's earlier corrections are gated here too (checks.ts): one
+ * that a review must answer makes that review necessary, whatever the change is.
  */
-export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false, history: readonly string[] = [], tip?: string): Task[] {
+export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false, history: readonly string[] = [], tip?: string, notes: string[] = []): Task[] {
   const same = changeComparer(t, tip);
   const reviews = reviewsOf(t, env);
   const high = highRisk(t, paths, env);
   const code = standingReview(reviews, 'reviewer', head, same, high);
   const enduser = standingReview(reviews, 'enduser', head, same, high);
-  const exempt = !code.review && !enduser.review && docsOnly(paths) && (!history.length || docsOnly(history)) && t.risk !== 'high' && t.risk !== 'irreversible';
+  const owes = owedChecks(t, head, env, tip);
+  const asked = (role: CheckRole): boolean => owes.owed.some((o) => o.role === role && !tooLate(o, code.review ?? enduser.review));
+  const exempt = !asked('reviewer') && !code.review && (!enduser.review || asked('enduser')) && docsOnly(paths) && (!history.length || docsOnly(history)) && t.risk !== 'high' && t.risk !== 'irreversible';
   if (!exempt && code.verdict !== 'internal' && code.verdict !== 'ui') {
     throw new Error(`Missing or unsuccessful independent review at ${head}${code.why ? ` (${code.why})` : ''}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS - UI or PASS - INTERNAL with evidence.`);
   }
-  if ((code.ui || enduser.review || touchesUi(paths)) && enduser.verdict !== 'pass') {
-    throw new Error(`A passing enduser review is required at ${head}${enduser.why ? ` (${enduser.why})` : ''}. Run mate spawn --review ${t.id} --role enduser.`);
+  if ((code.ui || enduser.review || touchesUi(paths) || asked('enduser')) && enduser.verdict !== 'pass') {
+    const wanted = owes.owed.filter((o) => o.role === 'enduser').map((o) => o.check.id);
+    throw new Error(`A passing enduser review is required at ${head}${enduser.why ? ` (${enduser.why})` : ''}${wanted.length ? ` (it also answers ${wanted.join(', ')})` : ''}. Run mate spawn --review ${t.id} --role enduser.`);
   }
   assertEvidence(t, head, env, approved, same);
   const current = requireTask(t.id, env);
-  checkRegressions(current, head, env);
   checkFeatureEvidence(current, head, paths, env);
+  const open = openChecks(current, owes, { ...(code.review ? { reviewer: code.review } : {}), ...(enduser.review ? { enduser: enduser.review } : {}) });
+  notes.push(...open.notes);
+  if (open.why) throw new Error(`Not merging ${t.id}: ${open.why}\nNothing was merged.`);
   return [code.review, enduser.review].filter((r) => r !== undefined);
 }

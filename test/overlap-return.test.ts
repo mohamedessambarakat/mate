@@ -15,7 +15,7 @@ describe('a review that fails while the pipeline runs', () => {
       const first = b.handoff({ 'src/App.tsx': 'export const a = 1;\n' });
       b.look();
       b.inbox();
-      b.verdict(b.review(), 'FAIL - [correction:cart-total] total is a cent short');
+      b.verdict(b.review(), 'FAIL - total is a cent short');
       b.look();
       assert.deepEqual(b.inbox(), [], 'the enduser review is still working');
       b.verdict(b.review('enduser'), 'FAIL - the button does nothing');
