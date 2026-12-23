@@ -103,8 +103,11 @@ function missingReviews(t: Task, reviews: Task[], target: string, env: NodeJS.Pr
     return owedChecks(t, target, env).owed.some((o) => o.role === role && !tooLate(o, began));
   };
   const wantsCode = !exempt || asked('reviewer');
+  const code = standingReview(reviews, 'reviewer', target, same);
+  // Until the review of this commit has a verdict, what an earlier commit got says nothing about it.
+  const known = code.review && verdictOf(code.review) ? code : { ui: false, look: false };
   // Undecided waits for the code review, unless none is coming.
-  const facing = reviews.some((r) => r.reviewVerdict === 'ui') || (needsEnduser(t, reviews, standingReview(reviews, 'reviewer', target, same), own?.paths ?? null, env) ?? !wantsCode);
+  const facing = needsEnduser(t, reviews, known, own, env) ?? !wantsCode;
   return (['reviewer', 'enduser'] satisfies CheckRole[]).filter((role) => {
     if (latest(reviews, role, target)) return false;
     const ofHandoff = latest(reviews, role, t.handoff as string);

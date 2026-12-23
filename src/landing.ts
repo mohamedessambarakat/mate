@@ -121,7 +121,7 @@ function readDone(t: Task, note: string, peek: PrPeek | undefined, env: NodeJS.P
     // A reviewer with its own checkout answers for the commit it was given, wherever the build is by now: the merge gate decides what that covers.
     const checkout = t.leased ? { ...t, prHead: t.reviewHead } : parent;
     if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
-    const problem = lookProblem(t, note);
+    const problem = lookProblem(t, note, env);
     if (problem) throw new Error(`done refused: ${problem}. Then report done again.`);
     const answers = takeAnswers(t, parent, note, env);
     return { reviewVerdict: reviewResult(t, note), findings: /^FAIL\b/.test(note) ? note : undefined, ...(Object.keys(answers).length ? { answers } : {}) };

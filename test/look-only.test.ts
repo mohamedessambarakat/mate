@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadChecks } from '../src/checks.ts';
+import { taskDataDir } from '../src/paths.ts';
 import { memberPrompt } from '../src/squad.ts';
 import { mutateTask, type Task } from '../src/tasks.ts';
 import { shop } from './checks-fixture.ts';
+import { LOOK, saveScreenshot } from './review-fixture.ts';
 import { cleanup, cli, makeHome } from './helpers.ts';
 
-const LOOK = 'PASS - LOOK - opened /cart at 375 and 1280 px, screenshot cart.png';
 const UI = 'PASS - UI - adds a button';
 const STYLE = { 'src/cart/cart.css': '.total { margin: 8px }\n' };
 const NEEDS = /enduser review is required/;
@@ -68,6 +71,15 @@ describe('a change of only the look or wording', () => {
     });
   }
 
+  it('needs an enduser pass when a risky file was changed and restored: it lands in the history', (t) => {
+    const b = shop(t).build('one', { ...STYLE, 'vercel.json': '{}\n' }, { risk: 'low' });
+    b.done({ 'vercel.json': null });
+    b.review('', 'reviewer', LOOK);
+    assert.throws(() => b.merge(), NEEDS);
+    b.review('', 'enduser');
+    b.merge();
+  });
+
   it('PASS - INTERNAL does not free a low-risk change of an interface file', (t) => {
     const b = shop(t).build('one', STYLE, { risk: 'low' });
     b.review();
@@ -118,9 +130,31 @@ describe('a change of only the look or wording', () => {
 
   it('is refused as a verdict without the opened page and a screenshot', (t) => {
     const b = shop(t).build('one', STYLE, { risk: 'low' });
-    for (const note of ['PASS - LOOK - spacing only', 'PASS - LOOK - opened /cart', 'PASS - LOOK - opened /cart, no screenshot', 'PASS - LOOK - screenshot cart.png']) {
+    for (const note of ['PASS - LOOK - spacing only', 'PASS - LOOK - opened /cart', 'PASS - LOOK - opened /cart, no screenshot', 'PASS - LOOK - screenshot cart.png', 'PASS - LOOK - opened /cart, screenshot failed: cart.png was not written']) {
       assert.throws(() => b.review('', 'reviewer', note), /names the page you opened and the screenshot/, note);
     }
+  });
+
+  it('is refused unless the screenshot is an image in the folder of that review, whatever the note says', (t) => {
+    const s = shop(t);
+    const b = s.build('one', STYLE, { risk: 'low' });
+    const said = (file: string) => () => b.review('', 'reviewer', `PASS - LOOK - opened /cart, screenshot ${file}`);
+    assert.throws(said('cart.png failed to save'), /cart\.png is not a PNG/);
+    saveScreenshot(s.env, 'one-review-2', '');
+    assert.throws(said('cart.png'), /is not a PNG/, 'empty');
+    saveScreenshot(s.env, 'one-review-3', 'could not capture');
+    assert.throws(said('cart.png'), /is not a PNG/, 'not an image');
+    saveScreenshot(s.env, 'another');
+    assert.throws(said('../another/cart.png'), /is not a PNG/, 'of another review');
+    assert.throws(said(`"${join(taskDataDir('another', s.env), 'cart.png')}"`), /is not a PNG/, 'by its full path');
+    if (process.platform !== 'win32') {
+      saveScreenshot(s.env, 'one-review-6', 'x', 'other.txt');
+      symlinkSync(join(taskDataDir('another', s.env), 'cart.png'), join(taskDataDir('one-review-6', s.env), 'cart.png'));
+    }
+    assert.throws(said('cart.png'), /is not a PNG/, 'a link out of the folder');
+    saveScreenshot(s.env, 'one-review-7', undefined, 'cart page.png');
+    said('"cart page.png"')();
+    b.merge();
   });
 });
 
@@ -132,7 +166,7 @@ describe('the prompt of the code reviewer', () => {
       const text = prompt('reviewer');
       assert.match(text, /"PASS - UI - <evidence>" when it adds or changes what a user can do/);
       assert.match(text, /"PASS - LOOK - opened <page>, screenshot <image file>" when only the look or the wording/);
-      assert.match(text, /open each changed page yourself[^.]*take a screenshot/);
+      assert.match(text, /open each changed page yourself[^.]*save a screenshot in \S*\/data\/r-1 /);
       assert.match(text, /In doubt, or when you cannot open the page, use UI/);
       assert.match(text, /"PASS - INTERNAL - <evidence>" when a user sees no difference/);
       assert.match(text, /STATUS: done - PASS - UI - <evidence>, PASS - LOOK - [^\n]* or PASS - INTERNAL/);

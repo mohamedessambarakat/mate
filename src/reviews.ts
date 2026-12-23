@@ -1,22 +1,39 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { checkFeatureEvidence } from './features.ts';
 import { openChecks, owedChecks, tooLate, type CheckRole } from './checks.ts';
 import { changeComparer, differenceCommand, ownPaths } from './carry.ts';
 import { loadProjects } from './config.ts';
 import { taskSections } from './delivery.ts';
 import { assertEvidence } from './evidence.ts';
+import { taskDataDir } from './paths.ts';
 import { riskyChanges } from './risky.ts';
 import { briefFile, listTasks, requireTask, type Task } from './tasks.ts';
 
 /** The look-only verdict, as a reviewer writes it. It can stand in for a person using the app, so it names what was opened and seen. */
 export const LOOK_VERDICT = 'PASS - LOOK - opened <page>, screenshot <image file>';
-const LOOK_EVIDENCE = /^PASS - LOOK - opened \S.*, screenshot \S.*\.(?:png|jpe?g|webp)\b/i;
+const LOOK_EVIDENCE = /^PASS - LOOK - opened \S.*?, screenshot (?:"([^"]+\.(?:png|jpe?g|webp))"|([^\s,"]+\.(?:png|jpe?g|webp)))(?=$|[\s,;.)[])/i;
 
-/** Why a reviewer's note cannot be taken as it is, or null. */
-export const lookProblem = (t: Task, note: string): string | null =>
-  roleOf(t) === 'reviewer' && /^PASS - LOOK\b/i.test(note) && !LOOK_EVIDENCE.test(note)
-    ? `a look-only verdict names the page you opened and the screenshot you took: ${LOOK_VERDICT}. If you could not open it, use PASS - UI - <evidence>`
-    : null;
+/** Whether a file is a PNG, JPEG or WebP by its first bytes. */
+const isImage = (path: string): boolean => /^(?:89504e470d0a1a0a|ffd8ff|52494646.{8}57454250)/.test(readFileSync(path).subarray(0, 12).toString('hex'));
+
+/** Why a reviewer's note cannot be taken as it is, or null. The screenshot must really be in the review's own data folder. */
+export function lookProblem(t: Task, note: string, env: NodeJS.ProcessEnv): string | null {
+  if (roleOf(t) !== 'reviewer' || !/^PASS - LOOK\b/i.test(note)) return null;
+  const otherwise = 'If you could not open the page or take the screenshot, use PASS - UI - <evidence>';
+  const named = LOOK_EVIDENCE.exec(note);
+  const file = named?.[1] ?? named?.[2];
+  if (!file) return `a look-only verdict names the page you opened and the screenshot you took: ${LOOK_VERDICT} (quote a file name with spaces). ${otherwise}`;
+  const folder = taskDataDir(t.id, env);
+  try {
+    // Real paths, so neither ".." nor a link counts a file from elsewhere.
+    const at = realpathSync(resolve(folder, file));
+    if (at.startsWith(realpathSync(folder) + sep) && isImage(at)) return null;
+  } catch {
+    // not there, or not a file
+  }
+  return `${file} is not a PNG, JPEG or WebP image in ${folder}. Save the screenshot there. ${otherwise}`;
+}
 
 export function reviewResult(t: Task, note: string): Task['reviewVerdict'] {
   if (t.role === 'enduser') return /^PASS - \S/.test(note) ? 'pass' : 'fail';
@@ -98,18 +115,24 @@ export function standingReview(reviews: readonly Task[], role: string, head: str
   return { review, verdict, ui, look };
 }
 
+/** The files a build changes, and all its commits touch (carry.ts), or null when git cannot list them. */
+type Touched = { paths: readonly string[]; history: readonly string[] } | null;
+
+/** Whether nothing marks the build as more than low risk. A risky file that was changed and restored still lands in the history. */
+const lowRisk = (t: Task, own: Touched, env: NodeJS.ProcessEnv): boolean =>
+  own !== null && t.risk === 'low' && (t.verification?.risk ?? 'low') === 'low' && !highRisk(t, [...own.paths, ...own.history], env);
+
 /**
  * Whether the change itself needs an enduser review; undefined while only the code review can tell. User-facing work needs one, unless
- * the reviewer says only the look or wording changed and the build is marked low risk everywhere. `paths` is null when git cannot list
- * them. Any doubt is a yes. A check of the user's, or an enduser review of this commit, asks for one on its own (see the callers).
+ * the reviewer says only the look or wording changed and the build is low risk (lowRisk).
+ * Any doubt is a yes. A check of the user's, or an enduser review of this commit, asks for one on its own (see the callers).
  */
-export function needsEnduser(t: Task, reviews: readonly Task[], code: ReturnType<typeof standingReview>, paths: readonly string[] | null, env: NodeJS.ProcessEnv): boolean | undefined {
+export function needsEnduser(t: Task, reviews: readonly Task[], code: ReturnType<typeof standingReview>, own: Touched, env: NodeJS.ProcessEnv): boolean | undefined {
   // What the latest enduser review found, at any commit, only another one can clear.
   const enduser = reviews.filter((r) => roleOf(r) === 'enduser' && verdictOf(r)).at(-1);
   if (code.ui || (enduser && verdictOf(enduser) === 'fail')) return true;
-  if (!code.look && !touchesUi(paths ?? [])) return false;
-  const low = paths && t.risk === 'low' && (t.verification?.risk ?? 'low') === 'low' && !highRisk(t, paths, env);
-  if (!low) return true;
+  if (!code.look && !touchesUi(own?.paths ?? [])) return false;
+  if (!lowRisk(t, own, env)) return true;
   if (code.verdict === 'look') return false;
   return code.verdict === 'internal' ? true : undefined;
 }
@@ -183,7 +206,7 @@ export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, pa
     throw new Error(`Missing or unsuccessful independent review at ${head}${code.why ? ` (${code.why})` : ''}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS - UI, PASS - LOOK or PASS - INTERNAL with evidence.`);
   }
   const current = requireTask(t.id, env);
-  const facing = needsEnduser({ ...t, verification: current.verification }, reviews, code, paths, env) !== false;
+  const facing = needsEnduser({ ...t, verification: current.verification }, reviews, code, { paths, history }, env) !== false;
   if ((facing || enduser.review || asked('enduser')) && enduser.verdict !== 'pass') {
     const wanted = owes.owed.filter((o) => o.role === 'enduser').map((o) => o.check.id);
     throw new Error(`A passing enduser review is required at ${head}${enduser.why ? ` (${enduser.why})` : ''}${wanted.length ? ` (it also answers ${wanted.join(', ')})` : ''}. Run mate spawn --review ${t.id} --role enduser.`);
