@@ -7,7 +7,7 @@ import { describe, it, mock } from 'node:test';
 import { sessionDigest } from '../src/digest.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
 import { mateHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
-import { beat, claimTaskDir, mutateTask, saveTask, type Task } from '../src/tasks.ts';
+import { beat, claimTaskDir, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { ackWakes, appendWake, drainWakes, latestPerKey, queuePath, readQueue, takeRecovery } from '../src/wakes.ts';
 import { declaredWait, registerCheck, scan, supervisionNeed, watchCycle, watcherHealthy } from '../src/watch.ts';
@@ -263,6 +263,70 @@ describe('session lock', () => {
 });
 
 describe('watcher classification', () => {
+  for (const agent of ['claude', 'codex']) {
+    it(`flags ${agent} once at startup and clears the flag when the first turn begins`, async () => {
+      const { dir, env: base } = makeHome();
+      const env = fast(base);
+      const win = process.platform === 'win32';
+      const shim = join(dir, win ? `${agent}.cmd` : agent);
+      const prompt = "console.log('Waiting for startup confirmation'); setTimeout(() => {}, 60000)";
+      const args = `"${process.execPath}" -e "${prompt}"`;
+      writeFileSync(shim, win ? `@echo off\r\n${args}\r\n` : `#!/bin/sh\nexec ${args}\n`, { mode: 0o755 });
+      writeFileSync(join(env.MATE_HOME!, 'config', 'config.json'), JSON.stringify({
+        agents: { [agent]: { member: [shim, '{prompt}'] } }, memberMb: 0, reserveMb: 0,
+      }));
+      const ids: string[] = [];
+      const launch = async (title: string) => {
+        const id = idFrom(cli(env, ['spawn', '--scratch', '--agent', agent], `Title: ${title}`).out);
+        ids.push(id);
+        for (const end = Date.now() + 10_000; !getTask(id, env)?.sessionStarted && Date.now() < end;) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const task = getTask(id, env)!;
+        assert.equal(task.sessionStarted, true, task.summary);
+        return task;
+      };
+      const startTurn = (id: string) => {
+        const hook = cli({ ...env, MATE_TASK: id }, ['_hook', 'prompt'], '{}');
+        assert.equal(hook.code, 0, hook.err);
+        assert.ok(getTask(id, env)?.turnStartedAt);
+      };
+      const status = (...args: string[]) => {
+        const result = cli(env, ['status', ...args]);
+        assert.equal(result.code, 0, result.err);
+        return result.out;
+      };
+      try {
+        const normal = await launch('Normal start');
+        startTurn(normal.id);
+        const held = await launch('Waiting at startup');
+        assert.deepEqual(scan(env, Date.parse(held.startedAt!) + 179_999), []);
+        assert.match(status(held.id), /  running  /);
+
+        const started = Date.now() - 180_000;
+        mutateTask(held.id, () => ({ startedAt: new Date(started).toISOString() }), env);
+        const wakes = scan(env, started + 180_000);
+        assert.deepEqual(wakes.map(({ kind, key }) => [kind, key]), [['stale', `task:${held.id}`]]);
+        assert.match(wakes[0]!.reason, /never got past startup/);
+        assert.equal(readQueue(env).rows.length, 1);
+        assert.equal(readQueue(env).rows[0]?.reason, wakes[0]!.reason);
+        assert.match(status(), new RegExp(`${held.id} .*stuck at startup`));
+        assert.match(status(held.id), /  stuck at startup  /);
+        assert.match(status(normal.id), /  running  /);
+
+        assert.deepEqual(scan(env, Date.now() + 600_000), []);
+        startTurn(held.id);
+        assert.match(status(held.id), /  running  /);
+        assert.doesNotMatch(status(), /stuck at startup/);
+        assert.deepEqual(scan(env), []);
+        assert.equal(readQueue(env).rows.length, 1);
+      } finally {
+        for (const id of ids) cli(env, ['close', id, '--force']);
+        cleanup(dir);
+      }
+    });
+  }
+
   it('a finished turn mate has not read wakes it once, as a queued signal', async () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);

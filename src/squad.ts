@@ -85,6 +85,7 @@ const readPrompt = (name: string): string => readFileSync(join(codeRoot, 'prompt
 
 /** A crew member whose tab opened this recently may still be loading: it counts against free memory before it uses any. */
 const STARTUP_MS = 60_000;
+const FIRST_TURN_GRACE_MS = 3 * 60_000;
 /** drain() holds the queue lock while it starts crew members, which can lease a worktree (tool calls bounded at 5 min each): others wait it out. */
 const DRAIN_WAIT_MS = 12 * 60_000;
 
@@ -654,6 +655,18 @@ export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): v
 }
 
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
+
+export function startupState(t: Task, env: NodeJS.ProcessEnv, now = Date.now()): 'starting' | 'stuck at startup' | null {
+  if (t.status !== 'running' || t.remote || !t.sessionStarted || t.turnStartedAt || !t.startedAt || !runnerAlive(t.id, env)) return null;
+  const started = Date.parse(t.startedAt);
+  if (!Number.isFinite(started)) return null;
+  try {
+    if (agentKind(loadConfig(env).agents[t.agent]) === 'other') return null;
+  } catch {
+    return null;
+  }
+  return now - started >= FIRST_TURN_GRACE_MS ? 'stuck at startup' : 'starting';
+}
 
 /** Where a queued task that follows another stands: wait, go (with the commit to start from), or blocked (and why). */
 function dependencyState(t: Task, all: Task[]): { state: 'wait' } | { state: 'go'; sha: string } | { state: 'blocked'; why: string } {
@@ -1307,12 +1320,13 @@ export function stationText(s: Stations, all: Task[], env?: NodeJS.ProcessEnv): 
   const row = (t: Task, extra = '') => `  ${t.id}  [${t.project}${t.machine ? ` @${t.machine}` : ''}] ${t.title}  (${age(t.updatedAt)})${extra}`;
   const group = (name: string, tasks: Task[], line: (t: Task) => string): string[] => (tasks.length ? [`${name} (${tasks.length})`, ...tasks.map(line)] : []);
   const typed = (t: Task): string => (env && unreadSaid(t, env).length ? ' - the user typed into its tab (mate status shows it)' : '');
+  const stuck = (t: Task): boolean => Boolean(env && startupState(t, env) === 'stuck at startup');
   const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}${typed(t)}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
   return [
     ...group('queued', s.queued, (t) => row(t, t.after ? ` - waits for ${t.after}` : '')),
-    ...group('building', s.building, (t) => row(t, typed(t))),
+    ...group('building', s.building, (t) => row(t, (stuck(t) ? ' - stuck at startup' : '') + typed(t))),
     ...group('verifying', s.verifying, (t) => row(t)),
-    ...group('in review', s.review, (t) => row(t, ` - reviewing ${t.reviewOf}, ${t.status}`)),
+    ...group('in review', s.review, (t) => row(t, ` - reviewing ${t.reviewOf}, ${stuck(t) ? 'stuck at startup' : t.status}`)),
     ...group('closing', s.closing, (t) => row(t)),
     ...group('waiting on you', s.waiting, waitingRow),
     ...group('done', s.done, (t) => row(t, t.merge ? ` - merged ${t.merge.url ?? t.merge.how}` : t.pr ? ` - pull request ${t.pr}` : t.committed ? ` - committed ${t.committed.slice(0, 8)}` : '')),
@@ -1365,7 +1379,7 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   if (id) {
     const t = requireTask(id, env);
     const lines = [
-      `${t.id}  ${t.status}  [${t.project}] ${t.title}`,
+      `${t.id}  ${startupState(t, env) === 'stuck at startup' ? 'stuck at startup' : t.status}  [${t.project}] ${t.title}`,
       `agent:   ${[t.agent, t.category, t.model, t.effort].filter(Boolean).join(' ')}   runs: ${t.runs}   updated ${age(t.updatedAt)} ago${runnerAlive(t.id, env) ? `   session open: ${memberName(t.id)}` : ''}`,
       `folder:  ${t.remote ? `${t.remote.cwd} on ${t.machine}` : t.cwd}${t.branch ? `   branch: ${t.branch}` : ''}${t.reviewOf ? `   reviewing: ${t.reviewOf}` : ''}`,
     ];
@@ -1384,8 +1398,9 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   const all = listTasks(env);
   const open = all.filter((t) => t.status !== 'closed');
   const config = loadConfig(env);
-  const running = open.filter(isActive).length;
-  const head = `Crew members: ${running} running, ${open.filter((t) => t.status === 'queued').length} queued. Free memory ${freeMemMb(env)} MB (a crew member starts while ${config.memberMb} MB for it still leaves ${config.reserveMb} MB).`;
+  const stuck = open.filter((t) => startupState(t, env) === 'stuck at startup').length;
+  const running = open.filter(isActive).length - stuck;
+  const head = `Crew members: ${running} running, ${stuck ? `${stuck} stuck at startup, ` : ''}${open.filter((t) => t.status === 'queued').length} queued. Free memory ${freeMemMb(env)} MB (a crew member starts while ${config.memberMb} MB for it still leaves ${config.reserveMb} MB).`;
   return `${head}\n${stationText(stations(all), all, env)}`;
 }
 

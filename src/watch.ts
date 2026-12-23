@@ -8,7 +8,7 @@ import { run } from './proc.ts';
 import { processStarted } from './session.ts';
 import { advanceAll } from './overlap.ts';
 import { unreadSaid, USER_CORRECTION } from './said.ts';
-import { drain, refresh } from './squad.ts';
+import { drain, refresh, startupState } from './squad.ts';
 import { progressFile, syncRemote } from './remote.ts';
 import { prWatch } from './merge.ts';
 import { describeTend, openPipelineBuilds, tendDaemon } from './nmdaemon.ts';
@@ -113,6 +113,7 @@ interface Memory {
   surfaced: Record<string, string>;
   /** task id -> the stale episode: the progress time it is about, how many times it surfaced, and when last. */
   stale: Record<string, { progress: number; count: number; at: number }>;
+  startup: Record<string, number>;
   heartbeat: { at: number; interval: number; unread: string };
   checks: Record<string, number>;
   /** task id -> the PR state last surfaced, and when the PR was last read. */
@@ -131,7 +132,7 @@ interface Memory {
 
 const loadMemory = (env: NodeJS.ProcessEnv): Memory => {
   const m = readJson<Partial<Memory>>(memoryPath(env), {});
-  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, problems: m.problems ?? {}, said: m.said ?? {}, daemon: { at: m.daemon?.at ?? 0 }, config: m.config ?? null };
+  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, startup: m.startup ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, problems: m.problems ?? {}, said: m.said ?? {}, daemon: { at: m.daemon?.at ?? 0 }, config: m.config ?? null };
 };
 
 // ---------- registered checks ----------
@@ -364,6 +365,14 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
       if (t.status === 'closed') delete mem.surfaced[t.id];
       continue;
     }
+    const startup = startupState(t, env, now);
+    if (startup) {
+      if (startup === 'stuck at startup' && mem.startup[t.id] !== t.runs) {
+        mem.startup[t.id] = t.runs;
+        wakes.push({ kind: 'stale', key: `task:${t.id}`, reason: `stale: ${t.id} (never got past startup: its first turn has not begun. Check its tab for a prompt or error)` });
+      }
+      continue;
+    }
     // Stale: no progress past the threshold for what the terminal says the agent is doing, and no declared wait.
     const progress = lastProgress(t, env);
     const ep = endpointState(t, env);
@@ -397,6 +406,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   for (const id of Object.keys(mem.problems)) if (!tasks.some((t) => t.id === id)) delete mem.problems[id];
   for (const id of Object.keys(mem.said)) if (!tasks.some((t) => t.id === id)) delete mem.said[id];
   for (const id of Object.keys(mem.gone)) if (!tasks.some((t) => t.id === id)) delete mem.gone[id];
+  for (const id of Object.keys(mem.startup)) if (!tasks.some((t) => t.id === id && t.status !== 'closed')) delete mem.startup[id];
 
   // Checks: each runs on its own interval; whatever it prints wakes mate.
   for (const c of listChecks(env)) {
