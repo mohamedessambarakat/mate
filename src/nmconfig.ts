@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withLock, writeTextAtomic } from './fsx.ts';
+import { readJson, withLock, writeJsonAtomic, writeTextAtomic } from './fsx.ts';
 import { nmRoot, runNoMistakes } from './nmdaemon.ts';
-import { stateDir } from './paths.ts';
+import { dataDir, stateDir } from './paths.ts';
 
 /**
  * mate's own part of the user's no-mistakes config (~/.no-mistakes/config.yaml): one marked block per project under
- * `repository_overrides`, and `agent_crash_retries: 1` when the file does not set that key.
+ * `repository_overrides`, and `agent_crash_retries: 1` when the file does not set that key or has the 0 no-mistakes itself writes into a
+ * new file (once: a 0 that comes back is the user's).
  *
  * The file is edited by whole lines and never parsed and printed again, so every other byte (comments, order, line ends) stays.
  * no-mistakes itself is the YAML check: a candidate is written only after `no-mistakes doctor` loaded it in a temporary NM_HOME.
@@ -17,6 +18,8 @@ import { stateDir } from './paths.ts';
 
 /** Written on mate's own lines. A line that no longer reads exactly like this is the user's. */
 const RETRIES_LINE = 'agent_crash_retries: 1 # added by mate (set it to 0 to turn it off)';
+/** Added at the end of an `agent_crash_retries: 0` line whose 0 mate made a 1. */
+const SWITCHED = ' # switched on by mate, was 0 (set it back to 0 to keep it off)';
 const HEADER_LINE = 'repository_overrides: # added by mate';
 const BACKUP_SUFFIX = '.before-mate';
 
@@ -126,7 +129,7 @@ function findBlock(lines: readonly string[], project: string): Block | null {
 }
 
 /** A line only mate writes: a file that has one is no longer the user's file from before mate. */
-const isMates = (line: string): boolean => [RETRIES_LINE, HEADER_LINE].includes(bare(line)) || START.test(bare(line));
+const isMates = (line: string): boolean => [RETRIES_LINE, HEADER_LINE].includes(bare(line)) || bare(line).endsWith(SWITCHED) || START.test(bare(line));
 
 /** The guidance inside a block, as no-mistakes reads it. */
 const blockText = (b: Block): string => {
@@ -222,20 +225,45 @@ function drop(lines: string[], project: string, edited: boolean): { dropped: str
   return { dropped: blockText(old), kept: false };
 }
 
+const CHECK_PREFIX = 'nm-config-';
+/** A check takes seconds: a folder older than this was left behind. */
+const CHECK_LEFT_MS = 10 * 60_000;
+
+/** Delete a folder a config was checked in. One that is still held stays for a later check: the verdict must not depend on it. */
+function discard(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    // sweep() takes it next time
+  }
+}
+
+function sweep(parent: string): void {
+  for (const name of readdirSync(parent)) {
+    if (!name.startsWith(CHECK_PREFIX)) continue;
+    const at = statSync(join(parent, name), { throwIfNoEntry: false })?.mtimeMs;
+    if (at !== undefined && Date.now() - at > CHECK_LEFT_MS) discard(join(parent, name));
+  }
+}
+
 /** What `no-mistakes doctor` says about a config text, read from a temporary NM_HOME: null when it loads. No model call, no daemon. */
 function refusal(text: string, env: NodeJS.ProcessEnv): string | null {
-  mkdirSync(stateDir(env), { recursive: true });
-  const dir = mkdtempSync(join(stateDir(env), 'nm-config-'));
+  const parent = stateDir(env);
+  mkdirSync(parent, { recursive: true });
+  sweep(parent);
+  const dir = mkdtempSync(join(parent, CHECK_PREFIX));
   try {
     writeFileSync(join(dir, 'config.yaml'), text, { mode: 0o600 });
-    const r = runNoMistakes(['doctor'], dir, { ...env, NM_HOME: dir });
+    // doctor starts a detached check for a newer no-mistakes, which outlives it: on a slow network it would hold the folder it runs in for
+    // as long as the request takes. So that check is off, and doctor runs outside the folder.
+    const r = runNoMistakes(['doctor'], parent, { ...env, NM_HOME: dir, NO_MISTAKES_NO_UPDATE_CHECK: '1' });
     if (!r) return 'no-mistakes is not installed';
     const verdict = /gate validation\s+([\s\S]*)/.exec(r.stdout)?.[1];
     if (verdict === undefined) return `no-mistakes doctor did not say whether it can read it (${r.said || 'no output'})`;
     const problem = /load config \(([\s\S]*)\)/.exec(verdict)?.[1];
     return problem === undefined ? null : `no-mistakes cannot load it: ${problem.replace(/\s+/g, ' ').slice(0, 300)}`;
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    discard(dir);
   }
 }
 
@@ -289,34 +317,76 @@ function edit<T>(env: NodeJS.ProcessEnv, change: (lines: string[]) => T): { resu
   }, 60_000, 15_000);
 }
 
-/** Set agent_crash_retries: 1 when the file does not set it, and save (`g`) or take out (`off`) one project's guidance. */
-export function saveGuidance(project: string, g: Guidance | 'off' | null, env: NodeJS.ProcessEnv): { placed: Placed | null; changed: boolean } {
+/** The config files in which mate already turned the crash retries on: a 0 found there later was set by the user. */
+const turnedOnPath = (env: NodeJS.ProcessEnv): string => join(dataDir(env), 'nm-crash-retries.json');
+const turnedOn = (env: NodeJS.ProcessEnv): string[] => readJson<string[]>(turnedOnPath(env), []);
+const noteTurnedOn = (env: NodeJS.ProcessEnv, on: boolean): void => {
+  const others = turnedOn(env).filter((f) => f !== nmConfigPath(env));
+  writeJsonAtomic(turnedOnPath(env), on ? [...others, nmConfigPath(env)] : others);
+};
+
+/** What mate did to agent_crash_retries: added the missing key, or switched a 0 to 1. */
+export type RetriesChange = 'added' | 'switched' | null;
+
+const retriesKey = (lines: readonly string[]): Key | undefined => childKeys(lines, -1, 0).keys.find((k) => k.name === 'agent_crash_retries');
+const RETRIES_VALUE = /^(\uFEFF?["']?agent_crash_retries["']?\s*:\s+)([01])(?=\s|$)/;
+
+function turnRetriesOn(lines: string[], env: NodeJS.ProcessEnv): RetriesChange {
+  const key = retriesKey(lines);
+  if (!key) {
+    append(lines, RETRIES_LINE);
+    return 'added';
+  }
+  const line = bare(lines[key.at]!);
+  // mate's own words behind a 0 also say the user set it back, for a mate home that has no note of it.
+  if (key.value !== '0' || line.includes('by mate') || turnedOn(env).includes(nmConfigPath(env)) || !RETRIES_VALUE.test(line)) return null;
+  lines[key.at] = `${line.replace(RETRIES_VALUE, '$11')}${SWITCHED}${lines[key.at]!.slice(line.length)}`;
+  return 'switched';
+}
+
+/** Give back what turnRetriesOn changed, unless the user has changed the line since. */
+function turnRetriesBack(lines: string[]): RetriesChange {
+  const key = retriesKey(lines);
+  if (!key) return null;
+  const line = bare(lines[key.at]!);
+  if (line === RETRIES_LINE) {
+    cut(lines, key.at, 1);
+    return 'added';
+  }
+  if (key.value !== '1' || !line.endsWith(SWITCHED)) return null;
+  lines[key.at] = `${line.slice(0, -SWITCHED.length).replace(RETRIES_VALUE, '$10')}${lines[key.at]!.slice(line.length)}`;
+  return 'switched';
+}
+
+/** Turn the crash retries on unless the user decided about them, and save (`g`) or take out (`off`) one project's guidance. */
+export function saveGuidance(project: string, g: Guidance | 'off' | null, env: NodeJS.ProcessEnv): { placed: Placed | null; changed: boolean; retries: RetriesChange } {
   const { result, changed } = edit(env, (lines) => {
-    if (!childKeys(lines, -1, 0).keys.some((k) => k.name === 'agent_crash_retries')) append(lines, RETRIES_LINE);
+    const retries = turnRetriesOn(lines, env);
     if (g === 'off') drop(lines, project, false);
-    return g === null || g === 'off' ? null : put(lines, g);
+    return { retries, placed: g === null || g === 'off' ? null : put(lines, g) };
   });
-  return { placed: result, changed };
+  if (result.retries) noteTurnedOn(env, true);
+  return { ...result, changed };
 }
 
 /**
- * Take a project's guidance out again. `last` also takes out the agent_crash_retries line mate added. A block the user edited stays
+ * Take a project's guidance out again. `last` also gives back agent_crash_retries as it was before mate. A block the user edited stays
  * (`kept`) unless `edited` is set; what was taken out is returned.
  */
-export function removeGuidance(project: string, opts: { edited?: boolean; last?: boolean }, env: NodeJS.ProcessEnv): { dropped: string | null; kept: boolean } {
-  if (!existsSync(nmConfigPath(env))) return { dropped: null, kept: false };
-  return edit(env, (lines) => {
-    const r = drop(lines, project, Boolean(opts.edited));
-    const retries = opts.last ? lines.findIndex((l) => bare(l) === RETRIES_LINE) : -1;
-    if (retries >= 0) cut(lines, retries, 1);
-    return r;
-  }).result;
+export function removeGuidance(project: string, opts: { edited?: boolean; last?: boolean }, env: NodeJS.ProcessEnv): { dropped: string | null; kept: boolean; retries: RetriesChange } {
+  if (!existsSync(nmConfigPath(env))) return { dropped: null, kept: false, retries: null };
+  const { result } = edit(env, (lines) => ({ ...drop(lines, project, Boolean(opts.edited)), retries: opts.last ? turnRetriesBack(lines) : null }));
+  // Undone by mate, not by the user: a project added later may turn them on again.
+  if (result.retries) noteTurnedOn(env, false);
+  return result;
 }
 
 /** What the file holds now for a project (null: nothing of mate's), and its agent_crash_retries. */
-export function readGuidance(project: string, env: NodeJS.ProcessEnv): { block: { text: string; edited: boolean } | null; retries: { value: string; mate: boolean } | null } {
+export function readGuidance(project: string, env: NodeJS.ProcessEnv): { block: { text: string; edited: boolean } | null; retries: { value: string; mate: RetriesChange } | null } {
   const lines = (readConfig(nmConfigPath(env)) ?? '').split('\n');
   const b = findBlock(lines, project);
-  const key = childKeys(lines, -1, 0).keys.find((k) => k.name === 'agent_crash_retries');
-  return { block: b && { text: blockText(b), edited: b.edited }, retries: key ? { value: key.value, mate: bare(lines[key.at]!) === RETRIES_LINE } : null };
+  const key = retriesKey(lines);
+  const line = key ? bare(lines[key.at]!) : '';
+  const mate = line === RETRIES_LINE ? 'added' : key?.value === '1' && line.endsWith(SWITCHED) ? 'switched' : null;
+  return { block: b && { text: blockText(b), edited: b.edited }, retries: key ? { value: key.value, mate } : null };
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { resolveExecutable } from '../src/command.ts';
@@ -98,6 +98,7 @@ describe('test setup: saving it', () => {
       const r = s.add();
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /test setup: saved for the no-mistakes pipeline/);
+      assert.match(r.out, /crash retries: added agent_crash_retries: 1/);
       const text = s.read();
       assert.equal(withoutMate(text), USER_CONFIG);
       assert.ok(text.endsWith(`${RETRIES}\n`));
@@ -188,6 +189,41 @@ describe('test setup: saving it', () => {
     }
   });
 
+  it('saves it when the folder it checked the file in cannot be deleted yet, and deletes that folder later', async () => {
+    const release = join(tmpDir(), 'release');
+    const s = shop(USER_CONFIG, SHOP, { FAKE_NM_DOCTOR: 'holds', FAKE_NM_RELEASE: release });
+    const state = join(s.env.MATE_HOME as string, 'state');
+    const checked = () => readdirSync(state).filter((n) => n.startsWith('nm-config-'));
+    const free = async () => {
+      writeFileSync(release, '');
+      for (const n of checked()) if (existsSync(join(state, n, 'held'))) chmodSync(join(state, n, 'held'), 0o700);
+      if (process.platform === 'win32') await new Promise((r) => setTimeout(r, 1000));
+    };
+    try {
+      const r = s.add();
+      assert.match(r.out, /test setup: saved/);
+      assert.match(s.read(), /Install: `npm ci`/);
+      const [left, ...more] = checked();
+      assert.ok(left && !more.length, `the folder is still held: ${readdirSync(state)}`);
+      await free();
+      const calm = { ...s.env, FAKE_NM_DOCTOR: '' };
+      const note = (text: string) => assert.match(cli(calm, ['test-setup', 'shop', '--note', text]).out, /test setup: saved/);
+      note('one');
+      assert.deepEqual(checked(), [left], 'a young folder may be in use by another mate command');
+      const old = new Date(Date.now() - 3_600_000);
+      utimesSync(join(state, left), old, old);
+      mkdirSync(join(state, 'nm-other'));
+      utimesSync(join(state, 'nm-other'), old, old);
+      note('two');
+      assert.deepEqual(checked(), []);
+      assert.ok(existsSync(join(state, 'nm-other')), 'only its own folders');
+    } finally {
+      await free();
+      cleanup(s.dir);
+      cleanup(dirname(release));
+    }
+  });
+
   it('never writes credentials from the project URL', () => {
     assert.equal(overrideKey('https://someone:pass@github.com/a/b.git'), 'https://github.com/a/b.git');
     assert.equal(overrideKey('ssh://git:pass@git.example.com:2222/a/b.git'), 'ssh://git@git.example.com:2222/a/b.git');
@@ -239,7 +275,7 @@ describe('test setup: the file stays the user\'s', () => {
       assert.equal(saveGuidance('shop', guidance('shop'), p.env).placed?.kind, 'mate');
       assert.match(p.read(), /Example\/Shop:\n {4}# >>> mate .*\n {4}test:\n {6}instructions: \|\n {8}Install: x/);
       assert.equal(withoutMate(p.read()), entry);
-      const own = `${entry}    test:\n      instructions: mine\nagent_crash_retries: 0\n`;
+      const own = `${entry}    test:\n      instructions: mine\nagent_crash_retries: 2\n`;
       p.set(own);
       assert.equal(saveGuidance('shop', guidance('shop'), p.env).placed?.kind, 'taken');
       assert.equal(p.read(), own);
@@ -248,16 +284,72 @@ describe('test setup: the file stays the user\'s', () => {
     }
   });
 
-  it('keeps a value the user gave agent_crash_retries, also 0', () => {
-    for (const line of ['agent_crash_retries: 0', 'agent_crash_retries: 3 # mine', '"agent_crash_retries": 2']) {
+  it('keeps any value but 0 the user gave agent_crash_retries', () => {
+    for (const line of ['agent_crash_retries: 3 # mine', '"agent_crash_retries": 2', 'agent_crash_retries: 1']) {
       const p = place(`${line}\n`);
       try {
-        saveGuidance('shop', guidance('shop'), p.env);
+        assert.equal(saveGuidance('shop', guidance('shop'), p.env).retries, null);
         assert.equal((p.read().match(/agent_crash_retries/g) ?? []).length, 1);
         removeGuidance('shop', { last: true }, p.env);
         assert.equal(p.read(), `${line}\n`);
       } finally {
         cleanup(p.dir);
+      }
+    }
+  });
+
+  it('switches the 0 no-mistakes writes into a new file to 1 once, says so, and gives it back with the last project', () => {
+    for (const line of ['agent_crash_retries: 0', '"agent_crash_retries":   0  # the default\r']) {
+      const config = `# Additional attempts (0-3, opt-in).\n${line}\nauto_fix:\n  review: 0\n`;
+      const s = shop(config);
+      try {
+        const added = s.add();
+        assert.match(added.out, /crash retries: switched agent_crash_retries from 0 to 1 in .*config\.yaml/);
+        assert.match(s.read(), /^"?agent_crash_retries"?: +1\b.*was 0/m);
+        assert.equal(readFileSync(`${s.file}.before-mate`, 'utf8'), config);
+        assert.doesNotMatch(s.add().out, /crash retries/, 'said once');
+        assert.match(cli(s.env, ['test-setup', 'shop']).out, /agent_crash_retries: 1 \(switched on by mate, was 0\)/);
+        // Another project still uses the pipeline: it stays on.
+        cli(s.env, ['add', s.source, '--name', 'second']);
+        assert.doesNotMatch(cli(s.env, ['remove', 'shop']).out, /crash retries/);
+        assert.match(s.read(), /was 0/);
+        assert.match(cli(s.env, ['remove', 'second']).out, /set agent_crash_retries back to 0/);
+        assert.equal(s.read(), config);
+        assert.match(s.add('--name', 'third').out, /switched agent_crash_retries/, 'mate gave it back, not the user, so a later project may turn it on again');
+      } finally {
+        cleanup(s.dir);
+      }
+    }
+  });
+
+  it('leaves a 0 the user set back for good, however they wrote it', () => {
+    const start = 'agent_crash_retries: 0\nagent: auto\n';
+    const back: Record<string, (text: string) => string> = {
+      'only the number': (t) => t.replace(/^agent_crash_retries: 1/m, 'agent_crash_retries: 0'),
+      'the whole line': (t) => t.replace(/^agent_crash_retries: 1.*$/m, 'agent_crash_retries: 0'),
+    };
+    for (const config of [start, 'agent: auto\n']) {
+      for (const [how, change] of Object.entries(back)) {
+        const s = shop(config);
+        try {
+          assert.match(s.add().out, /crash retries: (switched|added)/);
+          const off = change(s.read());
+          assert.notEqual(off, s.read());
+          writeFileSync(s.file, off);
+          s.push({ 'package.json': JSON.stringify({ scripts: { dev: 'vite' } }) });
+          cli(s.env, ['sync', 'shop']);
+          assert.match(s.add().out, /test setup: saved/);
+          const line = /^agent_crash_retries: 0.*$/m;
+          assert.equal(line.exec(s.read())?.[0], line.exec(off)?.[0], how);
+          cli(s.env, ['remove', 'shop']);
+          assert.equal(line.exec(s.read())?.[0], line.exec(off)?.[0], how);
+          const again = s.add('--name', 'again');
+          assert.match(again.out, /test setup: saved/);
+          assert.doesNotMatch(again.out, /crash retries/, how);
+          assert.match(s.read(), line);
+        } finally {
+          cleanup(s.dir);
+        }
       }
     }
   });
@@ -412,7 +504,7 @@ describe('test setup with the real no-mistakes', { skip: realNm ? false : 'no-mi
     const s = shop(USER_CONFIG, SHOP, { MATE_NO_MISTAKES: realNm! });
     try {
       assert.match(s.add().out, /test setup: saved/);
-      const doctor = spawnSync(realNm!, ['doctor'], { env: s.env, cwd: s.dir, encoding: 'utf8' });
+      const doctor = spawnSync(realNm!, ['doctor'], { env: { ...s.env, NO_MISTAKES_NO_UPDATE_CHECK: '1' }, cwd: s.dir, encoding: 'utf8' });
       assert.doesNotMatch(doctor.stdout, /load config/);
       const broken = `${USER_CONFIG}no_such_setting: 1\n`;
       writeFileSync(s.file, broken);
