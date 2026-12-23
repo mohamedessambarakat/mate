@@ -13,10 +13,14 @@
 // FAKE_NM_STEP_<NAME>=<status> any other step's (FAKE_NM_STEP_PUSH=running; `none` leaves its row out), FAKE_NM_RUN_STATUS the run's status (default completed; `none` leaves the line out), FAKE_NM_OUTCOME the closing `outcome:` line
 // (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and FAKE_NM_STEPS=none leaves the steps table out (output in a shape mate cannot read).
 // FAKE_NM_NEWER=1 adds a newer run (id 01FAKENEWER) of the same branch at the same head_sha that failed and has no PR; FAKE_NM_ID_MISMATCH=1 makes `--run <id>` answer with another run's block first.
+// `doctor` checks $NM_HOME/config.yaml as no-mistakes does and exits 0 either way: a file with the word unloadable in it does not load, and
+// FAKE_NM_DOCTOR=old prints no gate validation line. FAKE_NM_DOCTOR=holds leaves $NM_HOME impossible to delete, as a child of the real doctor that outlives it does:
+// on Windows a process works in it until the file FAKE_NM_RELEASE exists; elsewhere a folder in it is read-only.
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
 // to FAKE_NM_LOG with NM_HOME and the names of any mate or Claude Code variables it was given.
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const stateFile = process.env.FAKE_NM_STATE;
@@ -83,6 +87,24 @@ if (args[0] === 'axi' && args[1] === 'status') {
   const delay = Number(process.env.FAKE_NM_START_DELAY_MS || 0);
   if (delay > 0) setTimeout(done, delay);
   else done();
+} else if (args[0] === 'doctor') {
+  const config = readFileSync(join(process.env.NM_HOME, 'config.yaml'), 'utf8');
+  if (process.env.FAKE_NM_DOCTOR === 'holds') {
+    if (process.platform === 'win32') {
+      const held = `${process.env.FAKE_NM_RELEASE}.held`;
+      const wait = `const fs = require('fs'); fs.writeFileSync(${JSON.stringify(held)}, ''); const end = Date.now() + 60000; setInterval(() => { if (Date.now() > end || fs.existsSync(${JSON.stringify(process.env.FAKE_NM_RELEASE)})) process.exit(0); }, 50);`;
+      spawn(process.execPath, ['-e', wait], { cwd: process.env.NM_HOME, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      // The folder is held only once that process runs.
+      for (let i = 0; i < 200 && !existsSync(held); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    } else {
+      mkdirSync(join(process.env.NM_HOME, 'held', 'inside'), { recursive: true });
+      chmodSync(join(process.env.NM_HOME, 'held'), 0o500);
+    }
+  }
+  console.log('  System\n  ✓ git             git version 2.50.0\n  – daemon          stopped\n\n  Agents');
+  if (process.env.FAKE_NM_DOCTOR !== 'old') {
+    console.log(config.includes('unloadable') ? '  ✗ gate validation  unavailable: load config (parse global config: yaml: unmarshal errors:\n  line 7: field unloadable not found in type config.globalConfigRaw)\n\n  some checks failed' : '  ✓ gate validation  claude is runnable');
+  }
 } else {
   console.error(`fake no-mistakes: unexpected call ${args.join(' ')}`);
   process.exit(2);

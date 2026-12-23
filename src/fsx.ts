@@ -24,11 +24,15 @@ export function readJson<T>(path: string, fallback: T): T {
   }
 }
 
-/** Write via a temp file + rename so readers never see a half-written file. */
 export function writeJsonAtomic(path: string, data: unknown): void {
+  writeTextAtomic(path, JSON.stringify(data, null, 2) + '\n');
+}
+
+/** Write via a temp file + rename so readers never see a half-written file. `mode` is the new file's permissions (default: the umask's). */
+export function writeTextAtomic(path: string, text: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  writeFileSync(tmp, text, mode === undefined ? {} : { mode });
   // On Windows the rename can fail briefly while another process has the target open.
   for (let attempt = 0; ; attempt++) {
     try {
@@ -66,12 +70,22 @@ export function withLock<T>(lockPath: string, fn: () => T, staleMs = 60_000, wai
   const started = Date.now();
   const token = `${process.pid} ${Math.random().toString(36).slice(2, 12)}`;
   let checkedReuse = '';
+  let refusedSince: number | null = null;
   for (;;) {
     try {
       writeFileSync(lockPath, token, { flag: 'wx' });
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      // On Windows a lock file its holder is deleting right now still blocks its name: that is a lock being freed, not a missing permission.
+      if (code === 'EPERM' && process.platform === 'win32') {
+        refusedSince ??= Date.now();
+        if (Date.now() - refusedSince > 5_000) throw err;
+        sleepSync(10);
+        continue;
+      }
+      if (code !== 'EEXIST') throw err;
+      refusedSince = null;
       try {
         const held = readFileSync(lockPath, 'utf8');
         const holder = Number(held.split(' ')[0]);
