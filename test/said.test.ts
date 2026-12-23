@@ -111,6 +111,9 @@ for (const agent of ['claude', 'codex'] as const) {
       const c = tab(t, agent);
       c.messaged();
       const done = 'STATUS: done - fixed';
+      mutateTask('one', () => ({ status: 'running' }), c.env);
+      await c.type('nice work so far');
+      assert.equal(await c.stop(done), '{}', 'talk during its work holds nothing up either');
       await c.type('the total is wrong');
       c.b.write('src/menu.js', 'export const menu = 3;\n');
       assert.match(JSON.parse(await c.stop(done)).reason, /The user typed into this tab[\s\S]*user-correction/);
