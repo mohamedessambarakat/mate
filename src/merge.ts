@@ -1,4 +1,4 @@
-import { assertReviewed } from './reviews.ts';
+import { assertReviewed, describeReview, roleOf } from './reviews.ts';
 import { recordGreenChecks } from './timing.ts';
 import { riskyChanges, riskyKinds, riskyRefusal, type PreApproval } from './risky.ts';
 import { productionRefusal, standingApprovals } from './preapproval.ts';
@@ -8,6 +8,7 @@ import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { dueReleaseCheck } from './health.ts';
 import { branchSha, credentialRefusal, secretRefusal } from './git.ts';
+import { run } from './proc.ts';
 import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote, touchedPaths } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, observedPrChecks, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
@@ -60,6 +61,12 @@ function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessE
   throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved --expected-head <sha>). Nothing was merged.`);
 }
 
+/** The commit the code review looked at, for the merge record, when it is not the one that lands. */
+const reviewedAt = (reviews: readonly Task[], head: string): { reviewed?: string } => {
+  const at = reviews.find((r) => roleOf(r) === 'reviewer')?.reviewHead;
+  return at && at !== head ? { reviewed: at } : {};
+};
+
 /** The pre-approvals a self-merge ran on: what it needed among the kinds the user allows. Its gates have passed, so all it needed is there. */
 function usedApprovals(t: Task, p: Project, touched: readonly string[], env: NodeJS.ProcessEnv): { preApproved?: PreApproval[] } {
   const current = requireTask(t.id, env);
@@ -95,9 +102,11 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const def = defaultBranch(t.repo as string);
     const base = def ? branchSha(t.repo as string, def) : null;
     const approvals = by === 'yolo' && base && t.localDoneHead ? usedApprovals(t, p, touchedPaths(t.repo as string, base, t.localDoneHead), env) : {};
-    const line = mergeLocal(t, env, by === 'yolo', opts.notSecret);
-    out.push(line);
-    const merge: MergeRecord = { how: 'local fast-forward', head: t.localDoneHead as string, ...(base ? { base } : {}), at: new Date().toISOString(), authority: by, ...approvals };
+    const reviews: Task[] = [];
+    const line = mergeLocal(t, env, by === 'yolo', opts.notSecret, reviews);
+    const head = t.localDoneHead as string;
+    out.push(line, ...reviews.map((r) => `review: ${describeReview(r, head)}`));
+    const merge: MergeRecord = { how: 'local fast-forward', head, ...reviewedAt(reviews, head), ...(base ? { base } : {}), at: new Date().toISOString(), authority: by, ...approvals };
     record(id, merge, env);
     out.push(`authority: ${authorityText(merge)}`);
     return [...out, ...afterMerge(id, env)];
@@ -186,7 +195,10 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (moved.length) throw new Error(`refusing to merge ${url}: ${moved.join(', ')} while its files were read. Nothing was merged; run the merge again.`);
   if (reviewLine) out.push(reviewLine);
   out.push(`verified: ${url} is open and mergeable, with every unwaived required check reported and every unwaived check green at head ${checks.head}, and no secret-looking files in it or any of its commits`);
-  assertReviewed(t, checks.head, env, landed.touched, by === 'user', landed.history);
+  // A review of an earlier commit is compared from the base GitHub names, which this clone may not have yet.
+  if (view.baseRefOid && run('git', ['-C', cwd, 'cat-file', '-e', `${view.baseRefOid}^{commit}`]).status !== 0) refreshRemote(cwd, env);
+  const reviews = assertReviewed(t, checks.head, env, landed.touched, by === 'user', landed.history, view.baseRefOid);
+  out.push(...reviews.map((r) => `review: ${describeReview(r, checks.head)}`));
   if (by === 'user' && !opts.expectedHead) throw new Error('Approval requires --expected-head matching the revision the user approved.');
   const approvals = by === 'yolo' ? usedApprovals(t, p, landed.touched, env) : {};
   const merged = mergePinned(url, checks.head, method, cwd, env);
@@ -194,7 +206,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (after.state.toUpperCase() !== 'MERGED') {
     throw new Error(`${merged.ok ? 'gh reported success, but' : `gh pr merge failed (${merged.said}), and`} ${url} reads ${after.state.toLowerCase()}, not merged. Nothing is recorded as landed.`);
   }
-  const merge: MergeRecord = { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, ...approvals, ...(userAway(env) ? { whileAway: true } : {}), how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) };
+  const merge: MergeRecord = { url, head: checks.head, base: again.baseRefOid, at: new Date().toISOString(), authority: by, ...approvals, ...(userAway(env) ? { whileAway: true } : {}), how: method, ...reviewedAt(reviews, checks.head), ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) };
   record(id, merge, env);
   mutateTask(id, () => ({ prHead: checks.head }), env);
   out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : authorityText(merge)})`);

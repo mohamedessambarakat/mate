@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { correctionKey, withoutInstruction } from './corrections.ts';
-import { VALIDATE_MESSAGE } from './delivery.ts';
+import { isRoutineMessage } from './delivery.ts';
 import { assertConfigSafe } from './git.ts';
 import { taskDir } from './paths.ts';
 import { run } from './proc.ts';
@@ -64,7 +64,7 @@ const MAX_CORRECTIONS = 300;
 function readCorrections(tasks: Task[], env: NodeJS.ProcessEnv): Correction[] {
   return tasks
     .flatMap((t) => corrections(t, env).map((text) => ({ build: buildOf(t), text: withoutInstruction(text).trim() })))
-    .filter((c) => c.text !== VALIDATE_MESSAGE)
+    .filter((c) => !isRoutineMessage(c.text))
     .slice(-MAX_CORRECTIONS)
     .map((c) => {
       const tag = correctionKey(c.text);
@@ -88,7 +88,7 @@ function repeat(a: Correction, b: Correction): Repeat | null {
 
 /** An earlier correction on another build of the project that reads like `text`, the latest first. */
 export function repeatOf(build: string, text: string, tasks: Task[], env: NodeJS.ProcessEnv): Repeat | null {
-  if (text.trim() === VALIDATE_MESSAGE) return null;
+  if (isRoutineMessage(text)) return null;
   const now = { build, words: words(text) };
   for (const before of readCorrections(tasks, env).reverse()) {
     const hit = repeat(before, now);

@@ -105,7 +105,8 @@ describe('mate remove', () => {
   it('unregisters a project and keeps its clone; --delete-clone removes it; open tasks and unknown names are refused', async () => {
     const { dir, env } = makeHome();
     try {
-      const { clone } = project(dir, env);
+      // local-only: a no-mistakes handoff would go straight on to validation and review.
+      const { clone } = project(dir, env, '--mode', 'local-only');
       assert.match(cli(env, ['remove', 'nope']).err, /Unknown project "nope"/);
       assert.match(cli(env, ['remove']).err, /remove needs a project/);
 
@@ -292,7 +293,7 @@ describe('spawn and the queue lock', () => {
   it('concurrent spawns with the same title get different branches, even while the first is still leasing', async () => {
     const { dir, env } = makeHome();
     try {
-      project(dir, env);
+      project(dir, env, '--mode', 'local-only');
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '3000' };
       const brief = "Title: Same words\n## Intent\nSame.\n## mate spec\nSmall.\n- [ ] output\n";
       const first = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
@@ -310,7 +311,7 @@ describe('spawn and the queue lock', () => {
   it('a remove cannot slip in while a spawn leases its worktree: the claimed crew member counts as open', async () => {
     const { dir, env } = makeHome();
     try {
-      project(dir, env);
+      project(dir, env, '--mode', 'local-only');
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '4000' };
       const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Intent\nSlow.\n## mate spec\nSmall.\n- [ ] output\n");
       const log = join(dir, 'treehouse.log');
@@ -334,7 +335,8 @@ describe('worktrees from the pool', () => {
   it("a build starts from origin's tip on a branch named after it, never from the clone's checkout, and goes back to the pool", async () => {
     const { dir, env } = makeHome();
     try {
-      const { repo, clone } = project(dir, env);
+      // local-only: a no-mistakes handoff would go straight on to validation and review.
+      const { repo, clone } = project(dir, env, '--mode', 'local-only');
       // The clone's checkout drifts: a feature branch with a local commit. Origin moves on meanwhile.
       git(clone, 'checkout', '-q', '-b', 'stray');
       git(clone, 'commit', '-q', '--allow-empty', '-m', 'local only');
@@ -372,7 +374,7 @@ describe('worktrees from the pool', () => {
   it('refuses a worktree that is not isolated, and a pooled slot that is dirty, leaving it leased', async () => {
     const { dir, env: base } = makeHome();
     try {
-      const { clone } = project(dir, base);
+      const { clone } = project(dir, base, '--mode', 'local-only');
       // A treehouse that answers with the clone itself.
       const evilDir = join(dir, 'evil');
       mkdirSync(evilDir);

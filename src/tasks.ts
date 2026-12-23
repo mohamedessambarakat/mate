@@ -41,6 +41,8 @@ export interface MergeRecord {
   /** squash / merge / rebase, a local fast-forward, or merged on GitHub. */
   how: string;
   commit?: string;
+  /** The commit the code review looked at, when it is not `head` itself: the landed head holds the same change (carry.ts). */
+  reviewed?: string;
 }
 
 /**
@@ -92,8 +94,14 @@ export interface Task {
   /** Set for a reviewer: the task whose folder it reads. */
   reviewOf?: string;
   reviewHead?: string;
+  /** A review of only what changed since this commit, which had a full review of the same role before (reviews.ts). */
+  reviewSince?: string;
   corrections?: string[];
   reviewVerdict?: 'internal' | 'ui' | 'pass' | 'fail';
+  /** A failed review's report, kept from the moment it was made: a crashed, abandoned or malformed review has none. */
+  findings?: string;
+  /** Its findings went back to the crew member (overlap.ts). */
+  relayed?: boolean;
   /** Starts only once this task (same project) is closed with a commit, from that commit. */
   after?: string;
   /** The GitHub issue this task came from (spawn --issue). */
@@ -109,6 +117,12 @@ export interface Task {
   pr?: string;
   /** The PR's head commit as GitHub last reported it. */
   prHead?: string;
+  /** no-mistakes builds: the commit of the latest handoff, which the pipeline and mate's reviews check side by side (overlap.ts). */
+  handoff?: string;
+  /** The handoff whose pipeline delivered prHead. While it is not `handoff`, that handoff is still being checked. */
+  deliveredFor?: string;
+  /** What mate has done about the handoff `head`: asked for its validation, sent its findings back, or why a review could not start. */
+  checks?: { head: string; validated?: string; returned?: string; problem?: string; reminded?: boolean };
   /** local-only builds: the head of the latest accepted done, the one commit mate merge may land. */
   localDoneHead?: string;
   /** While closing: the mate close that runs the teardown, so a close killed midway can be taken over once its process is gone. */
@@ -370,6 +384,9 @@ export function requireTask(id: string, env: NodeJS.ProcessEnv = process.env): T
   if (!t) throw new Error(`No task "${id}" (see mate status)`);
   return t;
 }
+
+/** The commit of a build that reviews and evidence are about now: the handoff its pipeline is still checking, else the accepted head. */
+export const targetHead = (t: Task): string | undefined => (t.handoff && t.deliveredFor !== t.handoff ? t.handoff : t.prHead ?? t.localDoneHead);
 
 export function saveTask(task: Task, env: NodeJS.ProcessEnv = process.env): void {
   writeJsonAtomic(taskFile(task.id, env), task);

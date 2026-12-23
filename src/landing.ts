@@ -4,7 +4,7 @@ import { standingApprovals } from './preapproval.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
-import { classifyDone } from './delivery.ts';
+import { classifyDone, prUrlOf } from './delivery.ts';
 import { withLock } from './fsx.ts';
 import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, credentialRefusal, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
@@ -13,7 +13,7 @@ import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmd
 import { defaultBranch } from './projects.ts';
 import { parsePrUrl, prBindingProblem } from './pr.ts';
 import { assertReviewed, reviewResult } from './reviews.ts';
-import { requireTask, type Task } from './tasks.ts';
+import { requireTask, targetHead, type Task } from './tasks.ts';
 
 /** How long a fetch the gates make may take before they decide on the refs they already have. */
 const FETCH_TIMEOUT_MS = 60_000;
@@ -62,7 +62,7 @@ function worktreeHead(t: Task): string {
 }
 
 export function reviewHead(t: Task): string | undefined {
-  const head = t.prHead ?? t.localDoneHead;
+  const head = targetHead(t);
   if (!head || !t.repo || !t.worktree || t.remote) return;
   if (worktreeHead(t) !== head || dirtyEntries(t).length) return;
   return head;
@@ -75,7 +75,7 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
  * The Definition-of-done gate on a build's done line. Returns what to record on the task,
  * or throws with the refusal, which the crew member reads. Builds only; anything else passes.
  *
- * no-mistakes   the first done (a summary) is the pipeline handoff and is not gated; `PR <url> checks green` is.
+ * no-mistakes   a done with a summary is the pipeline handoff: its commit is recorded (see handoffHead); `PR <url> checks green` is gated.
  * direct-PR     `PR <url>`.
  * local-only    `ready in branch <branch>`: the worktree is clean and its HEAD is the branch itself; that head is latched.
  *
@@ -88,14 +88,15 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
 export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.ProcessEnv = process.env): Partial<Task> {
   if (t.reviewOf && t.reviewHead) {
     const parent = requireTask(t.reviewOf, env);
-    const checkout = t.leased ? { ...t, prHead: parent.prHead } : parent;
+    // A reviewer with its own checkout answers for the commit it was given, wherever the build is by now: the merge gate decides what that covers.
+    const checkout = t.leased ? { ...t, prHead: t.reviewHead } : parent;
     if (checkout.cwd !== t.cwd || reviewHead(checkout) !== t.reviewHead) throw new Error('Review checkout changed or dirty. Spawn a new review on the clean accepted head.');
     const key = note.startsWith('FAIL - ') && correctionKey(note);
-    return { reviewVerdict: reviewResult(t, note), ...(key ? { corrections: [...new Set([...(t.corrections ?? []), key])] } : {}) };
+    return { reviewVerdict: reviewResult(t, note), findings: /^FAIL\b/.test(note) ? note : undefined, ...(key ? { corrections: [...new Set([...(t.corrections ?? []), key])] } : {}) };
   }
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
   const claim = classifyDone(t.mode, note);
-  if (claim.kind === 'handoff') return {};
+  if (claim.kind === 'handoff') return prUrlOf(note) ? {} : handoffHead(t, env);
   if (claim.kind === 'unready') throw new Error(`done refused: ${claim.why}.`);
   if (!existsSync(t.worktree)) throw new Error(`done refused: the worktree ${t.worktree} is gone.`);
   const dirty = dirtyEntries(t);
@@ -127,7 +128,55 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
     throw new Error(`done refused: ${claim.url}'s head is ${live.headRefOid.slice(0, 12)}, not your HEAD ${head.slice(0, 12)}. Push your HEAD to your PR branch (git push origin ${t.branch}), then report done again.`);
   }
   if (live?.isDraft === true) throw new Error(`done refused: ${claim.url} is a draft, and a draft cannot be merged. Mark it ready (gh pr ready), then report done again; to keep it a draft on purpose, report paused instead.`);
-  return { pr: claim.url, prHead: accepted };
+  return { pr: claim.url, prHead: accepted, ...(t.handoff ? { deliveredFor: t.handoff } : {}) };
+}
+
+/**
+ * The commit a no-mistakes build hands off, which mate then validates and reviews at once (overlap.ts). Uncommitted work refuses,
+ * since neither would see it. Nothing is recorded, so the lead decides, when the commit is not new, is not the tip of the task's
+ * branch, or when the pipeline of the last handoff neither delivered nor was sent back: it may still own the branch (`lead`: the lead
+ * looked, and says to go on).
+ */
+export function handoffHead(t: Task, env: NodeJS.ProcessEnv, lead = false): Partial<Task> {
+  if (!existsSync(t.worktree as string)) return {};
+  const dirty = dirtyEntries(t);
+  if (dirty.length) throw new Error(`done refused: the worktree has uncommitted changes (${dirty.slice(0, 10).join(', ')}${dirty.length > 10 ? ', ...' : ''}), and the pipeline and the reviews see only commits. Commit them on ${t.branch}, or remove scratch files, then report done again.`);
+  const head = worktreeHead(t);
+  if (head === t.baseSha || head === t.handoff || head !== branchSha(t.repo as string, t.branch as string)) return {};
+  const going = !lead && t.handoff && t.deliveredFor !== t.handoff && t.checks?.head === t.handoff && t.checks.validated && !t.checks.returned;
+  if (going) return {};
+  // A repeated handoff follows a stopped run. One that still goes would push its own version of the branch over this commit.
+  const read = t.handoff ? pipelineRuns(t, env) : null;
+  const active = read && activeRun(t, read, env);
+  if (active) throw new Error(`done refused: no-mistakes still runs ${active} on ${t.branch}. Stop it with \`no-mistakes axi abort\`, confirm with \`no-mistakes axi status\`, follow its branch_sync.next_action, then report done again.`);
+  // Not for the lead, who may have had the build redone without an obsolete run's commits.
+  const left = read && !lead ? leftBehind(t, read, head, env) : null;
+  if (left) {
+    throw new Error(`done refused: the last run on ${t.branch} made commits (up to ${left.slice(0, 12)}) that your branch does not have, and no-mistakes will not start again without them. Do this in order:
+1. \`git reset --hard ${t.handoff}\` (your new commits stay safe as ${head})
+2. \`no-mistakes axi status\`, then run the command of its branch_sync.next_action once
+3. \`git cherry-pick ${t.handoff}..${head}\`
+4. Report done again.`);
+  }
+  return { handoff: head };
+}
+
+/** The run that owns the task's branch right now, by its id; null when there is none or no-mistakes cannot say. */
+function activeRun(t: Task, read: PipelineRuns, env: NodeJS.ProcessEnv): string | null {
+  const run = 'problem' in read ? undefined : read.branchRuns[0];
+  if ('problem' in read || !run?.id) return null;
+  const state = parseNmRunState(run.headSha ? read.status.stdout : runDetail(run, read.status, t, env).text, run.id);
+  return state && !state.outcome && ['running', 'pending'].includes(norm(state.status ?? '')) ? run.id : null;
+}
+
+/**
+ * The head of the branch's last run when it is not in `head`: the pipeline committed a fix or rebased, and nobody brought that over.
+ * Null when nothing is missing or no-mistakes cannot say. The head is compared, not branch_sync, which status leaves out at times.
+ */
+function leftBehind(t: Task, read: PipelineRuns, head: string, env: NodeJS.ProcessEnv): string | null {
+  const run = 'problem' in read ? undefined : read.branchRuns[0];
+  const sha = 'problem' in read || !run ? undefined : runDetail(run, read.status, t, env).sha;
+  return sha && sha !== t.handoff && git(t.repo as string, ['merge-base', '--is-ancestor', sha, head]).status !== 0 ? sha : null;
 }
 
 /**
@@ -373,9 +422,9 @@ export function touchedPaths(clone: string, before: string, head: string): strin
  * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
  * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
- * branch and moves the default branch together. Returns one line; throws with the refusal.
+ * branch and moves the default branch together. Returns one line, and adds the reviews it relied on to `relied`; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = []): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, notSecret: readonly string[] = [], relied: Task[] = []): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -422,7 +471,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge: boolean, 
       const risky = riskyRefusal(branch, t.id, paths, project?.riskyPaths, standingApprovals(project));
       if (risky) throw new Error(risky);
     }
-    assertReviewed(t, head, env, paths, !selfMerge, history);
+    relied.push(...assertReviewed(t, head, env, paths, !selfMerge, history, before));
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);

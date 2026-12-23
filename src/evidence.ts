@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { acceptanceCriteria, BUILD_RISKS, type BuildRisk } from './delivery.ts';
 import { quotedCredentials, secretContents } from './git.ts';
 import { projectApprovals } from './preapproval.ts';
-import { briefFile, mutateTask, requireTask, type Task } from './tasks.ts';
+import { briefFile, mutateTask, requireTask, targetHead, type Task } from './tasks.ts';
 
 export interface Verification {
   head: string;
@@ -51,7 +51,7 @@ export function recordEvidence(id: string, raw: string, env: NodeJS.ProcessEnv) 
   if (secretContents(added).length || quotedCredentials(added).length) throw new Error('Remove secrets from verification.');
   mutateTask(id, t => {
     if (!t.mode || t.merge) throw new Error('Verification requires an unmerged build.');
-    validate(report, t.prHead ?? t.localDoneHead ?? '', id, env);
+    validate(report, targetHead(t) ?? '', id, env);
     if (t.riskRouted && t.verification && BUILD_RISKS.indexOf(report.risk) < BUILD_RISKS.indexOf(t.verification.risk)) {
       throw new Error('Risk already recorded for this build cannot be lowered. Redispatch with the validated scope.');
     }
@@ -61,12 +61,13 @@ export function recordEvidence(id: string, raw: string, env: NodeJS.ProcessEnv) 
   return report.criteria.length;
 }
 
-export function assertEvidence(t: Task, head: string, env: NodeJS.ProcessEnv, approved = false) {
+/** `same` says whether evidence recorded at another commit is about the same change (carry.ts). */
+export function assertEvidence(t: Task, head: string, env: NodeJS.ProcessEnv, approved = false, same: (from: string, to: string) => boolean = () => false) {
   const current = requireTask(t.id, env);
   if ((current.prHead ?? current.localDoneHead) !== head) throw new Error('Accepted revision changed. Verify the latest build.');
   const report = current.verification;
   if (!report) throw new Error('Missing verification. Run mate verify ' + t.id + ' with evidence JSON on stdin.');
-  validate(report,head,t.id,env);
+  validate(report, same(report.head, head) ? report.head : head, t.id, env);
   assertPassing(report);
   const irreversible = report.risk === 'irreversible' || current.risk === 'irreversible';
   const highImpact = irreversible || report.risk === 'high' || current.risk === 'high';

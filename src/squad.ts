@@ -1,5 +1,6 @@
 import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead } from './landing.ts';
+import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,7 +41,7 @@ import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
 import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
 import { processStarted } from './session.ts';
-import { inboxDir, pendingMessages } from './steer.ts';
+import { inboxDir, pendingMessages, spawnDetached } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
 import { updateTestSetup } from './testsetup.ts';
 import {
@@ -63,6 +64,7 @@ import {
   parseStatus,
   promptFile,
   requireTask,
+  targetHead,
   runnerAlive,
   saveTask,
   type Task,
@@ -240,6 +242,10 @@ export interface SpawnInput {
   requestTiming?: string;
   project?: string;
   review?: string;
+  /** The user's explicit word for another review round after MAX_FAILED_ROUNDS failed. */
+  approvedRound?: boolean;
+  /** Who gets the crew member's results when that is not the session running this (a review code starts reports to the build's lead). */
+  mateAddress?: string;
   /** A scratch crew member: its own folder under the home, no project, no git. */
   scratch?: boolean;
   /** The briefing's crew member (scratch only): see Task.briefing. */
@@ -350,6 +356,17 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   // The role's category applies only when the lead chose nothing of the profile itself, and config.json has categories.
   const ownProfile = input.category !== undefined || input.agent !== undefined || input.model !== undefined || !config.categories;
   const built = input.review ? requireTask(input.review, env) : null;
+  if (input.approvedRound && !built) throw new Error('--approved-round applies only to --review');
+  const limit = built && !input.approvedRound ? roundLimit(built.id, reviewsOf(built, env)) : null;
+  if (limit) throw new Error(limit);
+  // With no brief, the review gets the task's own intent and criteria, and only what changed since an earlier review of its role.
+  let reviewSince: string | undefined;
+  const target = built ? targetHead(built) : undefined;
+  if (built && target && !input.brief.trim()) {
+    const own = reviewBrief(built, role?.name ?? 'reviewer', target, env);
+    input = { ...input, brief: own.brief };
+    reviewSince = own.since;
+  }
   const wanted = { ...input, ...(role?.category && !ownProfile ? { category: role.category } : {}), ...(built ? { builder: { agent: built.agent, model: built.model } } : {}) };
   const dispatched = resolveDispatch(wanted, config, {
     headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
@@ -438,17 +455,17 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   try {
     const now = new Date().toISOString();
     // A crew member on another machine cannot message this session: it reports through mate report, and the PC reads it.
-    const mateAddress = machine ? undefined : sessionAddress(env);
+    const mateAddress = machine ? undefined : input.mateAddress ?? sessionAddress(env);
     const base = { id, title, agent, status: 'queued' as const, createdAt: now, updatedAt: now, runs: 0, followUps: [], seen: true, ...(mateAddress ? { mateAddress } : {}) };
 
     if (input.review) {
       const parent = requireTask(input.review, env);
       if (parent.status === 'closed' || parent.status === 'closing') throw new Error(`Task ${parent.id} is ${parent.status}; there is nothing left to review`);
-      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead ?? reviewHead(parent) };
+      task = { ...base, project: parent.project, ...(parent.scratch ? { scratch: true } : {}), cwd: parent.cwd, repo: null, worktree: null, branch: null, baseSha: null, reviewOf: parent.id, reviewHead: parent.prHead || parent.handoff ? target : reviewHead(parent), ...(reviewSince ? { reviewSince } : {}) };
       if ((parent.remote || parent.riskRouted) && !parent.prHead) throw new Error('Wait for the accepted PR ready line before review.');
-      if (parent.prHead && parent.repo) {
+      if ((parent.prHead || parent.handoff) && parent.repo) {
         // Independent reviewers can run checks concurrently without touching each other's files.
-        Object.assign(task, { leased: true, repo: parent.repo, branch: freeBranch(parent.repo, 'review/' + id, new Set(), env), reviewHead: parent.prHead });
+        Object.assign(task, { leased: true, repo: parent.repo, branch: freeBranch(parent.repo, 'review/' + id, new Set(), env) });
       }
     } else if (input.scratch) {
       task = { ...base, project: 'scratch', scratch: true, ...(input.briefing ? { briefing: true } : {}), cwd: scratchDir(id, env), repo: null, worktree: null, branch: null, baseSha: null };
@@ -872,9 +889,18 @@ export async function runTab(id: string, env: NodeJS.ProcessEnv = process.env, r
     process.stdout.write(`mate: ${id} is ${t.status} (run ${t.runs}), not starting it from this tab.\n`);
     return 0;
   }
+  // A finished turn moves a no-mistakes build's checks on (overlap.ts), whether or not a lead is running. It gets a process of its
+  // own: leasing a reviewer's checkout would hold this one's heartbeat up. What that misses, the watcher's next scan picks up.
+  let ended = '';
   const tick = () => {
     try {
       beat(id, env);
+      const cur = requireTask(id, env);
+      const turn = cur.status === 'done' && (cur.handoff || cur.reviewOf) ? `${cur.statusSeen} ${cur.summary}` : '';
+      if (turn && turn !== ended) {
+        ended = turn;
+        spawnDetached(['_advance', cur.reviewOf ?? id], { ...env, MATE_HOME: home(env) });
+      }
       // Back from sleep: refresh may have failed this task while the tab could not beat.
       mutateTask(id, (cur) => (cur.status === 'failed' && cur.summary === TAB_LOST && cur.pid ? { status: 'running', seen: true } : null), env);
     } catch {
@@ -1096,7 +1122,7 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
         }
       }
       // The status file already set the record; the STATUS line only fills in for a turn that filed nothing.
-      if (filedEnds && (!report || cur.reviewHead)) return { exitCode: null };
+      if (filedEnds && (!report || cur.reviewHead || cur.handoff)) return { exitCode: null };
       return { ...reportPatch(report?.status ?? 'done', report?.summary || lastLines(message, 1) || 'The crew member ended its turn without a STATUS line.'), exitCode: null };
     },
     env,
@@ -1109,7 +1135,8 @@ export function sendFollowUp(id: string, message: string, env: NodeJS.ProcessEnv
   if (!message.trim()) throw new Error('The message is empty');
   // What a remote crew member reported since the last look decides whether it has finished its turn.
   syncRemote(env, Date.now(), id);
-  const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed');
+  // A no-mistakes build goes on while its reviewers read their own checkouts of the commit it handed off.
+  const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed' && !(r.leased && getTask(id, env)?.handoff));
   if (reviewers.length) throw new Error(`Task ${id} is under review (${reviewers.map((r) => r.id).join(', ')}): changing its work now would void the review. Close the reviewer first.`);
   const t = mutateTask(
     id,
@@ -1240,10 +1267,13 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (pending.length) lines.push(`inbox:   ${pending.length} message${pending.length === 1 ? '' : 's'} not acknowledged (oldest ${pending[0]!.name})`);
   if (t.remote?.pending) lines.push(`inbox:   ${t.remote.pending} message${t.remote.pending === 1 ? '' : 's'} not acknowledged (on ${t.machine})`);
   if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead}` : ''}`);
-  const accepted = t.prHead ?? t.localDoneHead;
+  const accepted = targetHead(t);
+  if (t.handoff && t.deliveredFor !== t.handoff) lines.push(`handoff: ${t.handoff}${t.checks?.head !== t.handoff ? ' - not started yet' : t.checks.returned ? ' - its findings went back to the crew member' : ' - pipeline and reviews under way'}`);
+  if (t.checks?.head === t.handoff && t.checks?.problem) lines.push(`problem: ${t.checks.problem}`);
+  if (t.mode && accepted) lines.push(...reviewLines(t, accepted, env));
   const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
   if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
-  if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})`);
+  if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})${t.merge.reviewed ? `; the review looked at ${t.merge.reviewed}` : ''}`);
   return lines;
 }
 

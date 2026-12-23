@@ -50,13 +50,12 @@ export function timingText(id: string, env: NodeJS.ProcessEnv): string {
   add('PR recorded', timing?.pr);
   if (timing?.firstDone !== timing?.done) add('First done accepted', timing?.firstDone);
   add('Done accepted (latest recorded)', timing?.done);
-  if (task.verification?.head === head) add('Verification evidence submitted', timing?.verification);
+  if (task.verification) add('Verification evidence submitted', timing?.verification);
   if (timing?.checks?.head === head) add('Green CI first observed for this revision', timing?.checks?.at);
-  if (head) {
-    for (const review of listTasks(env).filter(r => r.reviewOf === id && r.reviewHead === head)) {
-      add(`Review ${review.id} created`, review.createdAt);
-      add(`Review ${review.id} done accepted`, review.timings?.done);
-    }
+  // Reviews of earlier commits count too: they ran beside the pipeline, and may cover the final one.
+  for (const review of listTasks(env).filter(r => r.reviewOf === id && r.reviewHead)) {
+    add(`Review ${review.id} created`, review.createdAt);
+    add(`Review ${review.id} done accepted`, review.timings?.done);
   }
   add('Merge recorded', task.merge?.at);
   const created = Date.parse(request?.started ?? task.createdAt);

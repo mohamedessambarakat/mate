@@ -14,7 +14,7 @@ function homeWithProject(): { dir: string; env: NodeJS.ProcessEnv; clone: string
   const { dir, env } = makeHome();
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
-  const added = cli(env, ['add', bare, '--name', 'repo']);
+  const added = cli(env, ['add', bare, '--name', 'repo', '--mode', 'local-only']);
   assert.equal(added.code, 0, added.err);
   return { dir, env, clone: cloneOf(env, 'repo') };
 }

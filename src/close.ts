@@ -73,7 +73,8 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
     new Error(`${id} was not torn down: its work has not landed (${why}). Investigate: merge it (mate merge ${id}), have the crew member push or commit it, or, only on the user's explicit word to discard it, mate close ${id} --force.`);
   // A survey's worktree is a laboratory: its edits are discarded and its report is the deliverable, so the landed-work test does not apply.
   // (A task a dead close left closing is judged after the claim instead: its worktree may no longer be its own, see below.)
-  if (!opts.force && first.kind !== 'survey' && first.status !== 'closing' && first.worktree && first.repo) {
+  // A reviewer's checkout holds a commit of the build it reads, which may not be pushed yet: it only has to be unchanged (tested below).
+  if (!opts.force && first.kind !== 'survey' && !first.reviewOf && first.status !== 'closing' && first.worktree && first.repo) {
     const landed = landedWork(first);
     if (!landed.landed) throw refuse(landed.why);
   }

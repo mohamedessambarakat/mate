@@ -1,12 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { briefFile, type Task, requireTask, saveTask } from '../src/tasks.ts';
+import { briefFile, mutateTask, type Task, requireTask, saveTask } from '../src/tasks.ts';
 
 export function reviewed(env: NodeJS.ProcessEnv, id: string, seedReview = true) {
   const t = requireTask(id, env);
   const head = t.prHead ?? t.localDoneHead;
   if (!head) throw new Error('fixture needs an accepted build');
-  saveTask({ ...t, verification: { head, risk: 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }, env);
+  // Under the task's lock: the tab of a build that just reported may still be writing its record.
+  mutateTask(id, () => ({ verification: { head, risk: 'normal', criteria: [{ criterion: 'output', expected: 'ok', observed: 'ok', evidence: 'npm test', status: 'pass' }] } }), env);
   if (seedReview) saveTask({ ...t, id: id + '-review', createdAt: new Date().toISOString(), reviewOf: id, role: 'reviewer', mode: undefined, status: 'closed', reviewHead: head, reviewVerdict: 'internal', summary: 'PASS - INTERNAL - verified output' }, env);
 }
 

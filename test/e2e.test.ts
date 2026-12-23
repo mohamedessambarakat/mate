@@ -89,7 +89,7 @@ describe('end to end with a fake agent', () => {
   it('queues while memory is short and starts the next crew member when one finishes', async () => {
     const { dir, env } = makeHome(1);
     try {
-      for (const name of ['one', 'two']) cli(env, ['add', makeRepo(join(dir, name))]);
+      for (const name of ['one', 'two']) cli(env, ['add', makeRepo(join(dir, name)), '--mode', 'local-only']);
       const a = idFrom(cli(env, ['spawn', '--project', 'one'], 'Title: one\nMODE:hold').out);
       const second = cli(env, ['spawn', '--project', 'two'], 'Title: two\nMODE:hold');
       assert.match(second.out, /^Queued/);
@@ -109,7 +109,7 @@ describe('end to end with a fake agent', () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'repo'));
-      cli(env, ['add', repo]);
+      cli(env, ['add', repo, '--mode', 'local-only']);
       const bad = idFrom(cli(env, ['spawn', '--project', 'repo'], 'Title: break\nMODE:fail').out);
       const failed = await waitFor(bad, env, ['failed', 'done']);
       assert.equal(failed.status, 'failed');
@@ -150,7 +150,7 @@ describe('end to end with a fake agent', () => {
   it('crew members cannot manage tasks; mate brief carries the agent and the briefing', async () => {
     const { dir, env } = makeHome();
     try {
-      cli(env, ['add', makeRepo(join(dir, 'p'))]);
+      cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']);
       const id = idFrom(cli({ ...env, CLI_PATH: cliPath }, ['spawn', '--project', 'p'], 'Title: sneaky\nMODE:manage').out);
       const summary = (await waitFor(id, env, ['done'])).summary ?? '';
       assert.match(summary, /manage exit 1: mate: You are running inside crew member/);
@@ -168,7 +168,7 @@ describe('end to end with a fake agent', () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'repo'));
-      cli(env, ['add', repo]);
+      cli(env, ['add', repo, '--mode', 'local-only']);
       const r = cli(env, ['spawn', '--project', 'repo', '--dry-run'], 'Title: try');
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /DRY RUN[\s\S]*leased from treehouse, on new branch feat\/try \(from origin's tip\)[\s\S]*fake-agent\.mjs/);
@@ -208,7 +208,7 @@ describe('end to end with a fake agent', () => {
     try {
       assert.equal(env.MATE_TASK, undefined);
       assert.equal(env.MATE_TERMINAL, 'test');
-      assert.equal(cli(env, ['add', makeRepo(join(dir, 'p'))]).code, 0);
+      assert.equal(cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']).code, 0);
       const r = cli(env, ['spawn', '--project', 'p'], 'Title: inside');
       assert.equal(r.code, 0, r.err);
       await waitFor(idFrom(r.out), env, ['done']);
@@ -262,7 +262,7 @@ describe('end to end with a fake agent', () => {
     writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fakeAgent}" %*\r\n`);
     writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { fake: { member: [shim, '{prompt}'] } } }));
     try {
-      cli(env, ['add', makeRepo(join(dir, 'p'))]);
+      cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']);
       const id = idFrom(cli(env, ['spawn', '--project', 'p'], 'Title: via cmd\nquotes " and 100% are fine here').out);
       const t = await waitFor(id, env, ['done', 'failed']);
       assert.equal(t.status, 'done');
@@ -280,7 +280,7 @@ describe('end to end with a fake agent', () => {
     writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${fakeClaude}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeClaude}" "$@"\n`, { mode: 0o755 });
     writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { member: [shim, '{prompt}'] } }, memberContextTokens: 250_000 }));
     try {
-      cli(env, ['add', makeRepo(join(dir, 'p'))]);
+      cli(env, ['add', makeRepo(join(dir, 'p')), '--mode', 'local-only']);
       // spawn runs in mate's shell, which carries mate session's variables.
       const id = idFrom(cli({ ...env, CLAUDE_CODE_SESSION_ID: 'head-session', CLAUDECODE: '1' }, ['spawn', '--project', 'p'], 'Title: resume').out);
       const t = await waitFor(id, env, ['failed', 'done']);
