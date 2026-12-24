@@ -11,13 +11,14 @@ import { cli, cleanup, git, makeHome, makeRepo } from './helpers.ts';
 it('selects existing focused tests for Mate workflow changes', () => {
   const map = readFileSync(new URL('../docs/FEATURE-MAP.md', import.meta.url), 'utf8');
   const cases = [
-    ['src/delivery.ts', 'test/features.test.ts'],
-    ['src/evidence.ts', 'test/evidence.test.ts'],
-    ['src/turnaround.ts', 'test/timing.test.ts'],
+    ['src/delivery.ts', ['test/features.test.ts', 'test/screenshots.test.ts']],
+    ['src/screenshots.ts', ['test/screenshots.test.ts']],
+    ['src/evidence.ts', ['test/evidence.test.ts']],
+    ['src/turnaround.ts', ['test/timing.test.ts']],
   ] as const;
   for (const [changed, expected] of cases) {
-    assert.deepEqual(selectTests(map, [changed]), [expected]);
-    assert.ok(existsSync(new URL('../' + expected, import.meta.url)));
+    assert.deepEqual(selectTests(map, [changed]), expected);
+    for (const test of expected) assert.ok(existsSync(new URL('../' + test, import.meta.url)));
   }
   for (const changed of ['src/squad.ts', 'src/landing.ts']) {
     const selected = selectTests(map, [changed]);

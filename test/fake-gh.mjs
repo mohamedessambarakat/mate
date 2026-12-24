@@ -12,6 +12,48 @@ if (args[0] === 'issue' && args[1] === 'view') {
   process.stdout.write(process.env.FAKE_GH_ISSUE ?? '{}');
   process.exit(0);
 }
+const commentFile = process.env.FAKE_GH_COMMENTS;
+const readComments = () => existsSync(commentFile) ? JSON.parse(readFileSync(commentFile, 'utf8')) : [];
+if (commentFile && args[0] === 'api' && args.some((arg) => /\/issues\/\d+\/comments\?/.test(arg))) {
+  console.log(JSON.stringify([readComments()]));
+  process.exit(0);
+}
+if (commentFile && args[0] === 'api' && args.includes('user')) {
+  console.log('10');
+  process.exit(0);
+}
+if (commentFile && args[0] === 'api' && args.includes('DELETE')) {
+  if (process.env.FAKE_GH_DELETE_ERROR) {
+    console.error(process.env.FAKE_GH_DELETE_ERROR);
+    process.exit(1);
+  }
+  const id = Number(args.at(-1).split('/').at(-1));
+  writeFileSync(commentFile, JSON.stringify(readComments().filter((comment) => comment.id !== id)));
+  process.exit(0);
+}
+if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
+  if (process.env.FAKE_GH_ATTACHMENT_ERROR) {
+    console.error(process.env.FAKE_GH_ATTACHMENT_ERROR);
+    process.exit(1);
+  }
+  const comments = readComments();
+  const id = Math.max(0, ...comments.map((comment) => comment.id)) + 1;
+  const comment = { id, url: args[2] + '#issuecomment-' + id, body: entry.body, user: { id: 10, login: 'mate-test' } };
+  comments.push(comment);
+  for (const [index, arg] of args.entries()) {
+    if (arg !== '--attach') continue;
+    const [path, alt] = args[index + 1].split('#');
+    if (!existsSync(path)) process.exit(1);
+    comment.body += '\n![' + alt + '](https://example.invalid/image.png)';
+  }
+  writeFileSync(commentFile, JSON.stringify(comments));
+  console.log(comment.url);
+  if (process.env.FAKE_GH_PARTIAL_ATTACHMENT_ERROR) {
+    console.error(process.env.FAKE_GH_PARTIAL_ATTACHMENT_ERROR);
+    process.exit(1);
+  }
+  process.exit(0);
+}
 if (args[0] === 'pr' && args[1] === 'list') {
   console.log('FAKE-PR-LIST #1 add dark mode (open)');
   process.exit(0);

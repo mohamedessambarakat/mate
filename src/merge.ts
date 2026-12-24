@@ -1,3 +1,4 @@
+import { screenshotLine } from './screenshots.ts';
 import { assertReviewed, describeReview, reviewsOf, roleOf, verdictOf } from './reviews.ts';
 import { recordGreenChecks } from './timing.ts';
 import { riskyChanges, riskyKinds, riskyRefusal, type PreApproval } from './risky.ts';
@@ -96,7 +97,7 @@ function record(id: string, merge: MergeRecord, relied: readonly Task[], env: No
  * every required check at its current head, with that head pinned (--match-head-commit), and counts only once GitHub reads
  * back merged. A local-only build lands by the guarded fast-forward. Then the after-merge steps run.
  */
-export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv = process.env): string[] {
+export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv = process.env, announce?: (line: string) => void): string[] {
   // The PR and head a remote crew member reported are imported first, and checked against this machine's clone (remote.ts).
   syncRemote(env, Date.now(), id);
   const t = requireTask(id, env);
@@ -108,6 +109,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const p = projectOf(t, env);
   const by = authority(t, p, opts, env);
   const out: string[] = [];
+  const showPictures = (line?: string) => { if (line) (announce ?? ((text) => out.push(text)))(line); };
   if (by === 'yolo' && p.mergeDeploys === undefined) out.push(`note: nobody said whether merging ${p.name} deploys to production, so mate did not ask about it. Ask the user once, then: mate add ${p.source} --name ${p.name} --merge-deploys (or --no-merge-deploys)`);
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
@@ -117,6 +119,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const approvals = by === 'yolo' && base && t.localDoneHead ? usedApprovals(t, p, touchedPaths(t.repo as string, base, t.localDoneHead), env) : {};
     const reviews: Task[] = [];
     const notes: string[] = [];
+    if (t.localDoneHead) showPictures(screenshotLine(t, t.localDoneHead, env, { base: base ?? undefined }));
     const line = mergeLocal(t, env, by === 'yolo', opts.notSecret, reviews, notes);
     const head = t.localDoneHead as string;
     out.push(line, ...reviews.map((r) => `review: ${describeReview(r, head)}`), ...notes);
@@ -215,6 +218,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   out.push(...reviews.map((r) => `review: ${describeReview(r, checks.head)}`));
   if (by === 'user' && !opts.expectedHead) throw new Error('Approval requires --expected-head matching the revision the user approved.');
   const approvals = by === 'yolo' ? usedApprovals(t, p, landed.touched, env) : {};
+  showPictures(screenshotLine(t, checks.head, env, { paths: landed.touched, base: again.baseRefOid, pr: url }));
   const merged = mergePinned(url, checks.head, method, cwd, env);
   const after = viewPr(url, cwd, env);
   if (after.state.toUpperCase() !== 'MERGED') {
