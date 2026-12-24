@@ -16,6 +16,7 @@ export interface ScreenshotEvidence {
   noScreen?: boolean;
   reason?: string;
   comment?: string;
+  cleanupWarning?: string;
 }
 
 export const screenshotFolder = (id: string, env: NodeJS.ProcessEnv): string =>
@@ -25,9 +26,9 @@ const screenFile = /\.(html?|css|scss|sass|less|vue|svelte|jsx|tsx|storyboard|xi
 const offScreenFile = /^(?:\.github\/|docs\/|(?:.*\/)?(?:tests?|__tests__|cli|scripts|backend|server|migrations)\/)|(?:^|\/)(?:README|CHANGELOG|LICENSE)(?:\.[^/]+)?$|\.(?:test|spec)\.[^/]+$/i;
 
 function isVisible(files: string[] | undefined, evidence: ScreenshotEvidence | undefined): boolean {
-  const possibleScreens = files?.filter((file) => !offScreenFile.test(file));
-  if (possibleScreens?.some((file) => screenFile.test(file))) return true;
   if (evidence?.noScreen) return false;
+  if (files?.some((file) => screenFile.test(file))) return true;
+  const possibleScreens = files?.filter((file) => !offScreenFile.test(file));
   return Boolean(evidence) || !(files?.length && possibleScreens?.length === 0);
 }
 
@@ -43,17 +44,20 @@ export function screenshotLine(t: Task, head: string, env: NodeJS.ProcessEnv, op
     if (current && evidence?.attachments.length) {
       if (t.mode === 'local-only') return `Screenshots are in ${folder}.`;
       const pr = opts.pr ?? t.pr;
-      if (pr && evidence.comment?.startsWith(pr + '#issuecomment-')) return;
+      if (pr && evidence.comment?.startsWith(pr + '#issuecomment-')) return evidence.cleanupWarning;
       const why = evidence.reason ?? 'the pictures have not been uploaded to this pull request';
       return `Screenshots missing from the pull request: ${why}. Pictures kept in ${folder}.`;
     }
     return `Screenshots missing for this visible build: ${current && evidence?.reason ? evidence.reason : 'no pictures recorded for this revision'}.`;
   } catch (err) {
-    return `Screenshots could not be checked: ${oneLine((err as Error).message)}.`;
+    return `Screenshots could not be checked: ${shortError((err as Error).message)}.`;
   }
 }
 
-const oneLine = (s: string): string => s.trim().replace(/[\r\n]+/g, ' ').slice(0, 500);
+const shortError = (s: string): string => {
+  const line = s.trim().split(/[\r\n]/, 1)[0]!.replace(/^(?:gh:|Error:)\s*/i, '');
+  return line.length > 160 ? line.slice(0, 157) + '...' : line;
+};
 const attachmentName = /^[a-z0-9][a-z0-9_.-]*\.(?:png|jpe?g|webp)$/i;
 
 function attachmentArgs(id: string, env: NodeJS.ProcessEnv, entries: string[]): string[] {
@@ -72,7 +76,7 @@ function attachmentArgs(id: string, env: NodeJS.ProcessEnv, entries: string[]): 
   });
 }
 
-function upload(t: Task, evidence: ScreenshotEvidence, url: string, env: NodeJS.ProcessEnv): string {
+function upload(t: Task, evidence: ScreenshotEvidence, url: string, env: NodeJS.ProcessEnv): { comment: string; cleanupWarning?: string } {
   const cwd = t.worktree ?? t.repo!;
   const ref = parsePrUrl(url);
   const binding = prBindingProblem(t, ref);
@@ -84,28 +88,45 @@ function upload(t: Task, evidence: ScreenshotEvidence, url: string, env: NodeJS.
   }
   const marker = `<!-- mate-screenshots:${t.id} -->`;
   const body = `${marker}\n\n### Before and after\n\nScreenshots at \`${evidence.head}\`.`;
-  const call = (args: string[], extra: NodeJS.ProcessEnv = {}): string => {
-    const result = runGh(args, cwd, { ...safeGitEnv(env), GH_PROMPT_DISABLED: '1', ...extra });
-    if (result.status !== 0) throw new Error(oneLine(result.error?.message ?? (result.stderr || result.stdout)) || 'GitHub CLI failed');
+  const call = (args: string[]): string => {
+    const result = runGh(args, cwd, { ...safeGitEnv(env), GH_PROMPT_DISABLED: '1' });
+    if (result.status !== 0) {
+      const output = (result.stderr || result.stdout).trim();
+      const summary = /^(?:gh:|Error:|unknown flag:|unknown command:|HTTP |GraphQL:|failed to upload|could not upload|attachment)/i.test(output) ? shortError(output) : '';
+      throw new Error(result.error ? shortError(result.error.message) : summary || 'GitHub CLI failed');
+    }
     return result.stdout.trim();
   };
   const args = attachmentArgs(t.id, env, evidence.attachments);
-  const pages = JSON.parse(call(['api', '--paginate', '--slurp',
-    `repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments?per_page=100`])) as { body?: string }[][];
-  const found = pages.flat().filter((comment) => comment.body?.startsWith(marker));
-  if (found.length > 1) throw new Error('Several screenshot comments already exist');
-  if (found.length) {
-    const editor = "node -e \"const fs=require('node:fs'), p=process.argv[1], old=fs.readFileSync(p,'utf8'); if (!old.startsWith(process.env.MATE_SCREENSHOT_MARKER)) throw Error('The screenshot comment is not the latest comment from this GitHub account'); fs.writeFileSync(p,process.env.MATE_SCREENSHOT_BODY);\"";
-    return call(['pr', 'comment', url, '--edit-last', '--editor', ...args], { GH_EDITOR: editor, MATE_SCREENSHOT_MARKER: marker, MATE_SCREENSHOT_BODY: body });
-  }
+  const repository = `repos/${ref.owner}/${ref.repo}/issues`;
+  const pages = JSON.parse(call(['api', '--hostname', 'github.com', '--paginate', '--slurp',
+    `${repository}/${ref.number}/comments?per_page=100`])) as { id?: number; body?: string; user?: { id?: number } }[][];
+  const marked = pages.flat().filter((entry) => entry.body?.startsWith(marker));
+  const account = marked.length ? Number(call(['api', '--hostname', 'github.com', 'user', '--jq', '.id'])) : undefined;
+
   const temp = mkdtempSync(join(tmpdir(), 'mate-screenshot-comment-'));
+  let comment: string;
   try {
     const bodyFile = join(temp, 'body.md');
     writeFileSync(bodyFile, body);
-    return call(['pr', 'comment', url, '--body-file', bodyFile, ...args]);
+    comment = call(['pr', 'comment', url, '--body-file', bodyFile, ...args]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+  const newId = comment.startsWith(url) && /^#issuecomment-([0-9]+)$/.exec(comment.slice(url.length))?.[1];
+  if (!newId) throw new Error('GitHub CLI did not return a screenshot comment URL');
+
+  let cleanupWarning: string | undefined;
+  for (const entry of marked) {
+    const id = entry.id;
+    if (!account || entry.user?.id !== account || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || String(id) === newId) continue;
+    try {
+      call(['api', '--hostname', 'github.com', '-X', 'DELETE', `${repository}/comments/${id}`]);
+    } catch (err) {
+      cleanupWarning ??= `Could not remove the older screenshot comment: ${shortError((err as Error).message)}.`;
+    }
+  }
+  return { comment, ...(cleanupWarning ? { cleanupWarning } : {}) };
 }
 
 interface ScreenshotOptions {
@@ -133,7 +154,7 @@ export function recordScreenshots(id: string, opts: ScreenshotOptions, env: Node
       const status = git(t.worktree, ['status', '--porcelain']);
       if (head.status !== 0 || status.status !== 0 || status.stdout.trim()) throw new Error('Record screenshots at a clean, committed revision.');
       if (attachments.length) attachmentArgs(id, env, attachments);
-      const reason = opts.reason === undefined ? undefined : oneLine(opts.reason);
+      const reason = opts.reason === undefined ? undefined : shortError(opts.reason);
       if (opts.reason !== undefined && !reason) throw new Error('Give the reason screenshots are missing.');
       evidence = { head: head.stdout.trim(), folder, attachments, ...(opts.noScreen ? { noScreen: true } : {}), ...(reason ? { reason } : {}) };
       const recorded = evidence;
@@ -144,15 +165,12 @@ export function recordScreenshots(id: string, opts: ScreenshotOptions, env: Node
     if (!opts.pr) return evidence.noScreen ? 'Recorded that there is no screen change.' : evidence.reason ? `Screenshots missing: ${evidence.reason}.` : `Screenshots kept in ${folder}.`;
     const pictures = evidence;
     try {
-      const comment = upload(t, pictures, opts.pr, env);
-      if (!/^#issuecomment-[0-9]+$/.test(comment.slice(opts.pr.length)) || !comment.startsWith(opts.pr)) {
-        throw new Error('GitHub CLI did not return a screenshot comment URL');
-      }
-      const { reason: _reason, ...saved } = pictures;
-      mutateTask(id, () => ({ screenshots: { ...saved, comment } }), env);
-      return `Screenshots posted at ${comment}.`;
+      const uploaded = upload(t, pictures, opts.pr, env);
+      const { reason: _reason, cleanupWarning: _cleanup, ...saved } = pictures;
+      mutateTask(id, () => ({ screenshots: { ...saved, ...uploaded } }), env);
+      return [`Screenshots posted at ${uploaded.comment}.`, uploaded.cleanupWarning].filter(Boolean).join('\n');
     } catch (err) {
-      const reason = oneLine((err as Error).message);
+      const reason = shortError((err as Error).message);
       mutateTask(id, () => ({ screenshots: { ...pictures, reason } }), env);
       throw new Error(`Screenshots could not be uploaded: ${reason}. Pictures kept in ${folder}.`);
     }

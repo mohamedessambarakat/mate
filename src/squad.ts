@@ -207,8 +207,8 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
   return buildLaunch(full, { prompt, promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
 }
 
-/** Folders outside its working folder a Codex crew member writes: its task records (status, inbox) and a survey's report folder. */
-const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(kindOf(t) === 'survey' || t.reviewOf ? [taskDataDir(t.id, env)] : [])];
+/** Folders outside its working folder a Codex crew member writes: its task records (status, inbox) and its own data folder for build, survey and review artifacts. */
+const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(t.mode || kindOf(t) === 'survey' || t.reviewOf ? [taskDataDir(t.id, env)] : [])];
 
 /** Trust a Codex crew member's folder (and its clone: Codex trusts a worktree by its repository root) in the crew profile, when safe. */
 function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {

@@ -48,7 +48,7 @@ it('the written build and review briefs explain capture and comparison', async (
   assert.match(readFileSync(briefFile(idFrom(r.out), b.env), 'utf8'), /open the running page.*compare.*after screenshots/i);
 });
 
-it('updates the same screenshot comment after a later fix', async (t) => {
+it('leaves one updated screenshot comment after a later fix', async (t) => {
   const b = await build(t);
   const args = ['--pr', url, '--attach', 'before.png#Before desktop', '--attach', 'after.png#After desktop'];
   const first = b.record(args);
@@ -63,7 +63,7 @@ it('updates the same screenshot comment after a later fix', async (t) => {
   assert.match(updated.out, /Screenshots posted at/, updated.err);
   const comments = JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8'));
   assert.equal(comments.length, 1);
-  assert.equal(comments[0].url, old[0].url);
+  assert.notEqual(comments[0].url, old[0].url);
   assert.match(comments[0].body, /Updated after desktop/);
   assert.ok(comments[0].body.includes(next));
 });
@@ -123,15 +123,86 @@ it('keeps local-only pictures with the task and names their folder in status', a
   assert.deepEqual(readFileSync(join(folder, 'after.png')), image);
 });
 
-it('keeps the existing screenshot comment and an unrelated later comment intact when an edit cannot target the screenshots', async (t) => {
+it('replaces only this account’s marked comments even after another comment intervenes', async (t) => {
   const b = await build(t);
   const args = ['--pr', url, '--attach', 'after.png#After'];
   assert.match(b.record(args).out, /Screenshots posted at/);
   const comments = JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8'));
-  comments.push({ url: url + '#issuecomment-2', body: 'Unrelated update' });
-  writeFileSync(b.env.FAKE_GH_COMMENTS, JSON.stringify(comments));
-  const result = b.record(args);
-  assert.notEqual(result.code, 0);
-  assert.match(result.err, /screenshot comment is not the latest comment from this GitHub account/);
-  assert.deepEqual(JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8')), comments);
+  const unrelated = [
+    { id: 2, url: url + '#issuecomment-2', body: 'Unrelated update', user: { id: 10, login: 'mate-test' } },
+    { id: 3, url: url + '#issuecomment-3', body: comments[0].body, user: { id: 20, login: 'other-account' } },
+  ];
+  writeFileSync(b.env.FAKE_GH_COMMENTS, JSON.stringify([...comments, ...unrelated]));
+  assert.match(b.record(args).out, /Screenshots posted at/);
+  const after = JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8'));
+  assert.deepEqual(after.slice(0, -1), unrelated);
+  assert.notEqual(after.at(-1).url, comments[0].url);
+});
+
+it('preserves the old comment when posting fails and reports only the short upload error', async (t) => {
+  const b = await build(t);
+  const args = ['--pr', url, '--attach', 'after.png#After'];
+  assert.match(b.record(args).out, /Screenshots posted at/);
+  const before = readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8');
+  const failure = "Error: image upload timed out\n    at upload (fake.js:1)\nconst internal = 1;";
+  assert.notEqual(b.record(args, { FAKE_GH_ATTACHMENT_ERROR: failure }).code, 0);
+  assert.equal(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8'), before);
+  assert.match(b.status(), /Screenshots missing from the pull request: image upload timed out\./);
+  assert.doesNotMatch(b.status(), /internal|fake\.js/);
+});
+
+it('keeps the new comment and reports a cleanup failure in one line', async (t) => {
+  const b = await build(t);
+  const args = ['--pr', url, '--attach', 'after.png#After'];
+  assert.match(b.record(args).out, /Screenshots posted at/);
+  const r = b.record(args, { FAKE_GH_DELETE_ERROR: 'gh: cleanup denied (HTTP 403)' });
+  assert.match(r.out, /Screenshots posted at/);
+  assert.match(r.out, /^Could not remove the older screenshot comment: cleanup denied \(HTTP 403\)\.$/m);
+  assert.match(b.status(), /Could not remove the older screenshot comment: cleanup denied/);
+  assert.equal(JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8')).length, 2);
+  assert.match(b.record(args).out, /Screenshots posted at/);
+  assert.equal(JSON.parse(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8')).length, 1);
+  assert.doesNotMatch(b.status(), /Could not remove the older screenshot comment/);
+});
+
+it('warns for pages under generic project folders when the builder recorded no decision', async (t) => {
+  for (const file of ['backend/templates/home.html', 'server/views/index.html', 'src/server/pages/Home.tsx', 'docs/index.html', 'scripts/view.html', 'cli/view.html']) {
+    const b = await build(t, JSON.stringify({ filename: file, status: 'modified' }));
+    const worktree = b.task.worktree!;
+    mkdirSync(join(worktree, file, '..'), { recursive: true });
+    writeFileSync(join(worktree, file), 'example page');
+    git(worktree, 'add', file);
+    git(worktree, 'commit', '-qm', 'add example page');
+    git(worktree, 'push', '-q', 'origin', BRANCH);
+    assert.equal(cli({ ...b.env, MATE_TASK: b.id }, ['report', 'done', 'PR', url], undefined, worktree).code, 0);
+    assert.match(b.status(), /Screenshots missing for this visible build/, file);
+    assert.match(b.merge(), /Screenshots missing for this visible build/, file);
+  }
+});
+
+it('honors a current no-screen declaration for a type-only TSX edit', async (t) => {
+  const b = await build(t, JSON.stringify({ filename: 'web/Types.tsx', status: 'modified' }));
+  const r = b.record(['--no-screen']);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(b.merge(), /Screenshots/);
+});
+
+it('gives a Codex builder write access to exactly its own task and data folders', (t) => {
+  const { dir, env } = makeHome();
+  t.after(() => cleanup(dir));
+  const codex = join(dir, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+  writeFileSync(codex, '', { mode: 0o755 });
+  const config = join(env.MATE_HOME!, 'config', 'config.json');
+  const saved = JSON.parse(readFileSync(config, 'utf8'));
+  saved.agents.fake.member = [codex, '{prompt}'];
+  writeFileSync(config, JSON.stringify(saved));
+  const repo = makeRepo(join(dir, 'local'));
+  assert.equal(cli(env, ['add', repo, '--mode', 'local-only']).code, 0);
+  const r = cli(env, ['spawn', '--project', 'local', '--dry-run'], BRIEF);
+  assert.equal(r.code, 0, r.err);
+  const id = idFrom(r.out);
+  const command = r.out.split('\n').find((line) => line.startsWith('command:'))!;
+  assert.equal(command.match(/--add-dir/g)?.length, 2);
+  assert.ok(command.includes(taskDataDir(id, env)));
+  assert.ok(command.includes(join(env.MATE_HOME!, 'state', 'tasks', id)));
 });

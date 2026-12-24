@@ -18,28 +18,28 @@ if (commentFile && args[0] === 'api' && args.some((arg) => /\/issues\/\d+\/comme
   console.log(JSON.stringify([readComments()]));
   process.exit(0);
 }
+if (commentFile && args[0] === 'api' && args.includes('user')) {
+  console.log('10');
+  process.exit(0);
+}
+if (commentFile && args[0] === 'api' && args.includes('DELETE')) {
+  if (process.env.FAKE_GH_DELETE_ERROR) {
+    console.error(process.env.FAKE_GH_DELETE_ERROR);
+    process.exit(1);
+  }
+  const id = Number(args.at(-1).split('/').at(-1));
+  writeFileSync(commentFile, JSON.stringify(readComments().filter((comment) => comment.id !== id)));
+  process.exit(0);
+}
 if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
   if (process.env.FAKE_GH_ATTACHMENT_ERROR) {
     console.error(process.env.FAKE_GH_ATTACHMENT_ERROR);
     process.exit(1);
   }
   const comments = readComments();
-  const edit = args.includes('--edit-last');
-  const comment = edit ? comments.at(-1) : { url: args[2] + '#issuecomment-' + (comments.length + 1), body: '' };
-  if (edit) {
-    const file = commentFile + '.edit';
-    writeFileSync(file, comment.body);
-    try {
-      const command = /^node -e "(.*)"$/.exec(process.env.GH_EDITOR)[1];
-      execFileSync(process.execPath, ['-e', command, file], { stdio: ['ignore', 'ignore', 'inherit'] });
-    } catch {
-      process.exit(1);
-    }
-    comment.body = readFileSync(file, 'utf8');
-  } else {
-    comment.body = entry.body;
-    comments.push(comment);
-  }
+  const id = Math.max(0, ...comments.map((comment) => comment.id)) + 1;
+  const comment = { id, url: args[2] + '#issuecomment-' + id, body: entry.body, user: { id: 10, login: 'mate-test' } };
+  comments.push(comment);
   for (const [index, arg] of args.entries()) {
     if (arg !== '--attach') continue;
     const [path, alt] = args[index + 1].split('#');
