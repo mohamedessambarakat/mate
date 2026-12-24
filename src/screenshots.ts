@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changeComparer, git, ownPaths } from './carry.ts';
 import { runGh } from './github.ts';
@@ -89,14 +90,22 @@ function upload(t: Task, evidence: ScreenshotEvidence, url: string, env: NodeJS.
     return result.stdout.trim();
   };
   const args = attachmentArgs(t.id, env, evidence.attachments);
-  const found = call(['api', '--paginate', `repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments?per_page=100`,
-    '--jq', `.[] | select(.body | startswith(${JSON.stringify(marker)})) | .html_url`]);
-  if (found.includes('\n')) throw new Error('Several screenshot comments already exist');
-  if (found) {
+  const pages = JSON.parse(call(['api', '--paginate', '--slurp',
+    `repos/${ref.owner}/${ref.repo}/issues/${ref.number}/comments?per_page=100`])) as { body?: string }[][];
+  const found = pages.flat().filter((comment) => comment.body?.startsWith(marker));
+  if (found.length > 1) throw new Error('Several screenshot comments already exist');
+  if (found.length) {
     const editor = "node -e \"const fs=require('node:fs'), p=process.argv[1], old=fs.readFileSync(p,'utf8'); if (!old.startsWith(process.env.MATE_SCREENSHOT_MARKER)) throw Error('The screenshot comment is not the latest comment from this GitHub account'); fs.writeFileSync(p,process.env.MATE_SCREENSHOT_BODY);\"";
     return call(['pr', 'comment', url, '--edit-last', '--editor', ...args], { GH_EDITOR: editor, MATE_SCREENSHOT_MARKER: marker, MATE_SCREENSHOT_BODY: body });
   }
-  return call(['pr', 'comment', url, '--body', body, ...args]);
+  const temp = mkdtempSync(join(tmpdir(), 'mate-screenshot-comment-'));
+  try {
+    const bodyFile = join(temp, 'body.md');
+    writeFileSync(bodyFile, body);
+    return call(['pr', 'comment', url, '--body-file', bodyFile, ...args]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 interface ScreenshotOptions {

@@ -42,7 +42,7 @@ it('the written build and review briefs explain capture and comparison', async (
   const brief = readFileSync(briefFile(b.id, b.env), 'utf8');
   assert.match(brief, /before the first edit/);
   assert.match(brief, /made-up data/);
-  assert.ok(brief.includes(b.folder));
+  assert.ok(brief.includes(b.folder.replaceAll('\\', '/')));
   const r = cli(b.env, ['spawn', '--review', b.id]);
   assert.equal(r.code, 0, r.err);
   assert.match(readFileSync(briefFile(idFrom(r.out), b.env), 'utf8'), /open the running page.*compare.*after screenshots/i);

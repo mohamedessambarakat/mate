@@ -15,9 +15,7 @@ if (args[0] === 'issue' && args[1] === 'view') {
 const commentFile = process.env.FAKE_GH_COMMENTS;
 const readComments = () => existsSync(commentFile) ? JSON.parse(readFileSync(commentFile, 'utf8')) : [];
 if (commentFile && args[0] === 'api' && args.some((arg) => /\/issues\/\d+\/comments\?/.test(arg))) {
-  const query = args[args.indexOf('--jq') + 1];
-  const marker = JSON.parse(/startswith\(("(?:[^"\\]|\\.)*")\)/.exec(query)[1]);
-  for (const comment of readComments()) if (comment.body.startsWith(marker)) console.log(comment.url);
+  console.log(JSON.stringify([readComments()]));
   process.exit(0);
 }
 if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
@@ -39,7 +37,7 @@ if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
     }
     comment.body = readFileSync(file, 'utf8');
   } else {
-    comment.body = args[args.indexOf('--body') + 1];
+    comment.body = entry.body;
     comments.push(comment);
   }
   for (const [index, arg] of args.entries()) {
