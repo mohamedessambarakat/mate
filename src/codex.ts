@@ -140,26 +140,53 @@ export function memberHooks(stopTimeoutSeconds = 15): ProfileInput['hooks'] {
 
 /**
  * The full Codex command for a crew member or the lead: the template's own flags (sandbox and approval, the user's choice), the
- * profile, the working folder and the extra writable folders. A resumed session is `codex resume <id> ...`.
+ * profile, the working folder and the extra writable folders. A resumed session is `codex resume <id> ...`. It gets no extra
+ * folders: Codex refuses `--add-dir` there and restores the session's own, unless `--approve-for-me` resets them to the working
+ * folder, so that preset is spelled out. The sandbox must stay named: without it Codex 0.179 takes config.toml's.
+ * https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app/startup.rs#L1009-L1030
  */
 export function codexTemplate(template: string[], o: { profile: string; cwd?: string; addDirs?: string[]; resume?: string; model?: string; effort?: string }): string[] {
   const [cmd, ...rest] = template as [string, ...string[]];
   const own = rest.filter((a) => a !== 'exec' && a !== 'e');
   const prompt = own.filter((a) => a.includes('{prompt}'));
   const flags = own.filter((a) => !a.includes('{prompt}'));
+  const kept = o.resume ? resumeFlags(flags) : flags;
   return [
     cmd,
     ...(o.resume ? ['resume', o.resume] : []),
     '-p',
     o.profile,
     ...(o.cwd ? ['-C', o.cwd] : []),
-    ...(o.addDirs ?? []).flatMap((d) => ['--add-dir', d]),
+    ...(o.resume ? [] : (o.addDirs ?? [])).flatMap((d) => ['--add-dir', d]),
     // Plain words, so the Windows .cmd shim needs no quoting for them (a model or effort with anything else is refused).
     ...(o.model ? ['-m', plainWord(o.model, 'model')] : []),
     ...(o.effort ? ['-c', `model_reasoning_effort=${plainWord(o.effort, 'effort')}`] : []),
-    ...flags,
+    ...kept,
     ...prompt,
   ];
+}
+
+/** What `--approve-for-me` stands for, as separate flags (no quoting, for the Windows shim). */
+const APPROVE_FOR_ME = ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=auto_review'];
+
+/**
+ * The template's flags for `codex resume`. Folders the template adds (`--add-dir`, a writable_roots override) are left out: the
+ * session saved them, and either flag would stop the resume or replace the saved list.
+ */
+function resumeFlags(flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i] as string;
+    const config = a === '-c' || a === '--config' ? flags[i + 1] : /^(?:--config=|-c=?)(.+)$/.exec(a)?.[1];
+    if (a === '--add-dir' || (config !== undefined && /^\s*sandbox_workspace_write\.writable_roots\s*=/.test(config))) {
+      if (a === '--add-dir' || a === '-c' || a === '--config') i++;
+    } else if (config !== undefined && /^\s*sandbox_workspace_write\s*=.*\bwritable_roots\b/s.test(config)) {
+      throw new Error('Codex cannot resume with writable_roots inside a sandbox_workspace_write={...} table: in config.json, give it its own -c sandbox_workspace_write.writable_roots=[...] flag, then relaunch');
+    } else if (!a.startsWith('--add-dir=')) {
+      out.push(...(a === '--approve-for-me' ? APPROVE_FOR_ME : [a]));
+    }
+  }
+  return out;
 }
 
 const plainWord = (v: string, what: string): string => {
