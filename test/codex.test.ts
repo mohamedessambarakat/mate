@@ -37,7 +37,13 @@ describe('Codex profiles', () => {
     assert.equal(trustKey('D:/Work/Repo', 'win32'), 'd:\\work\\repo');
     assert.match(text, /^\[features\]\nhooks = true$/m);
     assert.match(text, /\[\[hooks\.Stop\]\]\n\[\[hooks\.Stop\.hooks\]\]\ntype = "command"\ncommand = "node \\"[^"]+cli\.ts\\" _hook stop"\ntimeout = 15\n\[\[hooks\.Stop\.hooks\]\][\s\S]*timeout = 99\nasync = true/);
-    assert.deepEqual(codexTemplate(['codex', 'exec', '--sandbox', 'workspace-write', '{prompt}'], { profile: 'mate-1-x', cwd: '/w', addDirs: ['/t'], resume: 'abc' }), ['codex', 'resume', 'abc', '-p', 'mate-1-x', '-C', '/w', '--add-dir', '/t', '--sandbox', 'workspace-write', '{prompt}']);
+  });
+
+  it('pass extra folders only to a new session, and a resumed one names the same sandbox and reviewer without the preset', () => {
+    const template = ['codex', 'exec', '--approve-for-me', '--add-dir', '/own', '--add-dir=/own2', '--search', '{prompt}'];
+    const o = { profile: 'mate-1-x', cwd: '/w', addDirs: ['/t'] };
+    assert.deepEqual(codexTemplate(template, o), ['codex', '-p', 'mate-1-x', '-C', '/w', '--add-dir', '/t', '--approve-for-me', '--add-dir', '/own', '--add-dir=/own2', '--search', '{prompt}']);
+    assert.deepEqual(codexTemplate(template, { ...o, resume: 'abc' }), ['codex', 'resume', 'abc', '-p', 'mate-1-x', '-C', '/w', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=auto_review', '--search', '{prompt}']);
   });
 
   it("keeps the hook approvals Codex saves in a profile when mate rewrites it", () => {

@@ -140,27 +140,36 @@ export function memberHooks(stopTimeoutSeconds = 15): ProfileInput['hooks'] {
 
 /**
  * The full Codex command for a crew member or the lead: the template's own flags (sandbox and approval, the user's choice), the
- * profile, the working folder and the extra writable folders. A resumed session is `codex resume <id> ...`.
+ * profile, the working folder and the extra writable folders. A resumed session is `codex resume <id> ...`. It gets no extra
+ * folders: Codex refuses `--add-dir` there and restores the session's own, unless `--approve-for-me` resets them to the working
+ * folder, so that preset is spelled out. The sandbox must stay named: without it Codex 0.179 takes config.toml's.
+ * https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app/startup.rs#L1009-L1030
  */
 export function codexTemplate(template: string[], o: { profile: string; cwd?: string; addDirs?: string[]; resume?: string; model?: string; effort?: string }): string[] {
   const [cmd, ...rest] = template as [string, ...string[]];
   const own = rest.filter((a) => a !== 'exec' && a !== 'e');
   const prompt = own.filter((a) => a.includes('{prompt}'));
   const flags = own.filter((a) => !a.includes('{prompt}'));
+  const kept = o.resume
+    ? flags.filter((a, i) => a !== '--add-dir' && flags[i - 1] !== '--add-dir' && !a.startsWith('--add-dir=')).flatMap((a) => (a === '--approve-for-me' ? APPROVE_FOR_ME : [a]))
+    : flags;
   return [
     cmd,
     ...(o.resume ? ['resume', o.resume] : []),
     '-p',
     o.profile,
     ...(o.cwd ? ['-C', o.cwd] : []),
-    ...(o.addDirs ?? []).flatMap((d) => ['--add-dir', d]),
+    ...(o.resume ? [] : (o.addDirs ?? [])).flatMap((d) => ['--add-dir', d]),
     // Plain words, so the Windows .cmd shim needs no quoting for them (a model or effort with anything else is refused).
     ...(o.model ? ['-m', plainWord(o.model, 'model')] : []),
     ...(o.effort ? ['-c', `model_reasoning_effort=${plainWord(o.effort, 'effort')}`] : []),
-    ...flags,
+    ...kept,
     ...prompt,
   ];
 }
+
+/** What `--approve-for-me` stands for, as separate flags (no quoting, for the Windows shim). */
+const APPROVE_FOR_ME = ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=auto_review'];
 
 const plainWord = (v: string, what: string): string => {
   if (!/^[A-Za-z0-9._-]+$/.test(v)) throw new Error(`Codex ${what} "${v}" must be letters, digits, dot, dash or underscore`);
