@@ -10,7 +10,7 @@ These test files give focused feedback before opening a PR. The regular test sui
 | Crew startup and watcher wakes | src/watch.ts, src/squad.ts, src/tasks.ts, src/status.ts, src/report.ts | test/supervision.test.ts | Crew setup and landing |
 | Accepted revision evidence | src/evidence.ts, src/reviews.ts, src/landing.ts, src/merge.ts, src/pr.ts | test/evidence.test.ts | |
 | Visible build screenshots | src/screenshots.ts, src/cli.ts, src/delivery.ts, src/squad.ts, src/reviews.ts, src/merge.ts, src/tasks.ts, src/remote.ts, roles/reviewer.md, test/screenshots.test.ts, test/fake-gh.mjs | test/screenshots.test.ts | |
-| The review a landing needs | src/reviews.ts, roles/reviewer.md | test/review-gate.test.ts | |
+| The review a landing needs | src/reviews.ts, roles/reviewer.md | test/review-gate.test.ts, test/roles.test.ts | |
 | Model updates | src/models.ts, src/model-probe.ts, src/settings.ts, src/setup.ts, src/digest.ts | test/models.test.ts | |
 | Merge pre-approvals | src/preapproval.ts, src/risky.ts, src/projects.ts | test/preapproval.test.ts, test/preapproval-away.test.ts | |
 | Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
