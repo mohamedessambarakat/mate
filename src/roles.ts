@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codeRoot, dataDir, home } from './paths.ts';
 import { CATEGORIES, type CategoryName } from './settings.ts';
+import { RETIRED_REVIEW_ROLE } from './tasks.ts';
 
 /**
  * Roles: a kind of crew member (designer, backend, reviewer, researcher) the lead picks per task with `spawn --role`.
@@ -56,7 +57,7 @@ function parseRole(name: string, file: string): Role {
 
 const roleFiles = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.md') && ROLE_RE.test(f.slice(0, -3))).map((f) => f.slice(0, -3)) : []);
 
-const roleNames = (env: NodeJS.ProcessEnv, root: string = codeRoot): string[] => [...new Set([...roleFiles(builtinRolesDir(root)), ...roleFiles(userRolesDir(env))])].sort();
+const roleNames = (env: NodeJS.ProcessEnv, root: string = codeRoot): string[] => [...new Set([...roleFiles(builtinRolesDir(root)), ...roleFiles(userRolesDir(env))])].filter((n) => n !== RETIRED_REVIEW_ROLE).sort();
 
 /** Every role, the user's over the built-ins, by name. Throws on a broken role file. */
 export function listRoles(env: NodeJS.ProcessEnv = process.env, root: string = codeRoot): Role[] {
@@ -67,7 +68,7 @@ export function loadRole(name: string, env: NodeJS.ProcessEnv = process.env, roo
   if (!ROLE_RE.test(name)) throw new Error(`"${name}" is not a role name (lowercase letters, digits and -)`);
   const own = join(userRolesDir(env), `${name}.md`);
   const builtin = join(builtinRolesDir(root), `${name}.md`);
-  const file = existsSync(own) ? own : existsSync(builtin) ? builtin : null;
+  const file = name === RETIRED_REVIEW_ROLE ? null : existsSync(own) ? own : existsSync(builtin) ? builtin : null;
   if (!file) throw new Error(`Unknown role "${name}". Roles: ${roleNames(env, root).join(', ') || 'none'} (mate dispatch lists them)`);
   return parseRole(name, file);
 }

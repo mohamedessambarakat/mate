@@ -140,18 +140,18 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
     const codeReview = (t.role ?? 'reviewer') === 'reviewer';
     const checks = codeReview
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
-      : ` Running the app is fine; its build output and installed packages are not your changes.`;
+      : '';
     if (t.reviewHead) {
       const revision = reviewRevision(getTask(t.reviewOf, env), t.reviewHead, env);
       if (revision.base) parts.push(`Pinned comparison in this checkout: \`git --no-replace-objects diff --no-ext-diff --no-textconv ${revision.base} ${t.reviewHead} --\` (where the build's own changes start, to the accepted commit).`);
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? `When a user can see or feel the change, run the app or command yourself and use the affected flow; with a screen, save screenshots in ${slash(taskDataDir(t.id, env))} and name them in the verdict. ` : ''}For PASS judge the whole change and use "PASS - <evidence>". For a reproducible failure use "FAIL - <findings>".`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? `For a user-facing change, run the app or command yourself and look at the affected flow; with a screen, save screenshots in ${slash(taskDataDir(t.id, env))} and name them in the verdict. Say plainly in the verdict what you could not run; that alone is no FAIL. ` : ''}For PASS judge the whole change and use "PASS - <evidence>". For a reproducible failure use "FAIL - <findings>".`);
     }
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
     parts.push(
-      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - PASS - <evidence> only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
+      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything. Running the app is fine; its build output and installed packages are not your changes.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - PASS - <evidence> only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
     );
   }
   const role = roleFor(t, env);

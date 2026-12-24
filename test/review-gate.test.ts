@@ -110,11 +110,27 @@ describe('a home from before the enduser role was removed', () => {
     });
   }
 
-  it('refuses --role enduser like any unknown role', (t) => {
-    const s = shop(t);
-    s.build('one', STYLE);
-    const refused = cli(s.env, ['spawn', '--review', 'one', '--role', 'enduser'], '');
-    assert.notEqual(refused.code, 0);
-    assert.match(refused.err, /Unknown role "enduser"\. Roles: backend, debugger, designer, devops, frontend, researcher, reviewer, security, tester/);
-  });
+  for (const own of [false, true]) {
+    it(`refuses --role enduser like any unknown role and does not list it${own ? ', also when the home has its own role file of that name' : ''}`, (t) => {
+      const s = shop(t);
+      s.build('one', STYLE);
+      if (own) {
+        const roles = join(s.env.MATE_HOME as string, 'roles');
+        mkdirSync(roles, { recursive: true });
+        writeFileSync(join(roles, 'enduser.md'), '---\ndescription: tries the app\n---\nUse the app.\n');
+        old(s, 'tried', { reviewOf: 'one' });
+        assert.match(cli(s.env, ['status']).out, /tried/);
+        const closed = cli(s.env, ['close', 'tried']);
+        assert.equal(closed.code, 0, closed.err);
+      }
+      const refused = cli(s.env, ['spawn', '--review', 'one', '--role', 'enduser', '--dry-run'], '');
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /Unknown role "enduser"\. Roles: backend, debugger, designer, devops, frontend, researcher, reviewer, security, tester \(/);
+      for (const command of ['dispatch', 'help']) {
+        const listed = cli(s.env, [command]);
+        assert.equal(listed.code, 0, listed.err);
+        assert.doesNotMatch(listed.out, /enduser/);
+      }
+    });
+  }
 });
