@@ -1,3 +1,4 @@
+import { reviewScreenshots } from './screenshots.ts';
 import { readFileSync } from 'node:fs';
 import { checkFeatureEvidence } from './features.ts';
 import { openChecks, owedChecks, tooLate } from './checks.ts';
@@ -84,6 +85,7 @@ export function reviewBrief(t: Task, role: string, head: string, env: NodeJS.Pro
   // Files git cannot list may be high-impact ones.
   const since = last && own && !highRisk(t, own.paths, env) ? last.reviewHead : undefined;
   const parts = [`Title: Review ${t.title}\nCheck commit ${head} against what was asked.`, taskSections(readFileSync(briefFile(t.id, env), 'utf8'))];
+  parts.push(reviewScreenshots(t, head, env));
   if (last) {
     const found = reviews.filter((r) => r.reviewHead === last.reviewHead && r.findings);
     parts.push(

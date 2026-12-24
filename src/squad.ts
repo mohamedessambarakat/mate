@@ -1,3 +1,4 @@
+import { screenshotLine } from './screenshots.ts';
 import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead, workState } from './landing.ts';
 import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
@@ -1337,7 +1338,11 @@ export function stationText(s: Stations, all: Task[], env?: NodeJS.ProcessEnv): 
   const group = (name: string, tasks: Task[], line: (t: Task) => string): string[] => (tasks.length ? [`${name} (${tasks.length})`, ...tasks.map(line)] : []);
   const typed = (t: Task): string => (env && unreadSaid(t, env).length ? ' - the user typed into its tab (mate status shows it)' : '');
   const stuck = (t: Task): boolean => Boolean(env && startupState(t, env) === 'stuck at startup');
-  const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}${typed(t)}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
+  const waitingRow = (t: Task) => {
+    const head = targetHead(t);
+    const pictures = env && t.mode && head && !t.merge ? screenshotLine(t, head, env) : undefined;
+    return [row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}${typed(t)}`), t.summary, pictures].filter(Boolean).join('\n      ');
+  };
   return [
     ...group('queued', s.queued, (t) => row(t, t.after ? ` - waits for ${t.after}` : '')),
     ...group('building', s.building, (t) => row(t, (stuck(t) ? ' - stuck at startup' : '') + typed(t))),
@@ -1372,7 +1377,11 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   const accepted = targetHead(t);
   if (t.handoff && t.deliveredFor !== t.handoff) lines.push(`handoff: ${t.handoff}${t.checks?.head !== t.handoff ? ' - not started yet' : t.checks.returned ? ' - its findings went back to the crew member' : ' - pipeline and reviews under way'}`);
   if (t.checks?.head === t.handoff && t.checks?.problem) lines.push(`problem: ${t.checks.problem}`);
-  if (t.mode && accepted) lines.push(...reviewLines(t, accepted, env));
+  if (t.mode && accepted) {
+    const pictures = screenshotLine(t, accepted, env);
+    if (pictures) lines.push(pictures);
+    lines.push(...reviewLines(t, accepted, env));
+  }
   if (t.mode && accepted && !t.merge && t.status !== 'closed') {
     const { owed, broken } = owedChecks(t, accepted, env);
     const answered = (o: Owed): Task | undefined => reviewsOf(t, env).filter((r) => (r.role ?? 'reviewer') === 'reviewer' && r.answers?.[o.check.id]).at(-1);

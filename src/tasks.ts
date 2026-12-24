@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { join } from 'node:path';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { insidePath } from './git.ts';
+import type { ScreenshotEvidence } from './screenshots.ts';
 import { lockPath, scratchDir, stateDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { BuildRisk } from './delivery.ts';
 import type { DeliveryMode } from './config.ts';
@@ -124,6 +125,7 @@ export interface Task {
   pr?: string;
   /** The PR's head commit as GitHub last reported it. */
   prHead?: string;
+  screenshots?: ScreenshotEvidence;
   /** no-mistakes builds: the commit of the latest handoff, which the pipeline and mate's reviews check side by side (overlap.ts). */
   handoff?: string;
   /** The handoff whose pipeline delivered prHead. While it is not `handoff`, that handoff is still being checked. */

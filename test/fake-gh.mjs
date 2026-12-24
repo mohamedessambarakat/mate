@@ -12,6 +12,46 @@ if (args[0] === 'issue' && args[1] === 'view') {
   process.stdout.write(process.env.FAKE_GH_ISSUE ?? '{}');
   process.exit(0);
 }
+const commentFile = process.env.FAKE_GH_COMMENTS;
+const readComments = () => existsSync(commentFile) ? JSON.parse(readFileSync(commentFile, 'utf8')) : [];
+if (commentFile && args[0] === 'api' && args.some((arg) => /\/issues\/\d+\/comments\?/.test(arg))) {
+  const query = args[args.indexOf('--jq') + 1];
+  const marker = JSON.parse(/startswith\(("(?:[^"\\]|\\.)*")\)/.exec(query)[1]);
+  for (const comment of readComments()) if (comment.body.startsWith(marker)) console.log(comment.url);
+  process.exit(0);
+}
+if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
+  if (process.env.FAKE_GH_ATTACHMENT_ERROR) {
+    console.error(process.env.FAKE_GH_ATTACHMENT_ERROR);
+    process.exit(1);
+  }
+  const comments = readComments();
+  const edit = args.includes('--edit-last');
+  const comment = edit ? comments.at(-1) : { url: args[2] + '#issuecomment-' + (comments.length + 1), body: '' };
+  if (edit) {
+    const file = commentFile + '.edit';
+    writeFileSync(file, comment.body);
+    try {
+      const command = /^node -e "(.*)"$/.exec(process.env.GH_EDITOR)[1];
+      execFileSync(process.execPath, ['-e', command, file], { stdio: ['ignore', 'ignore', 'inherit'] });
+    } catch {
+      process.exit(1);
+    }
+    comment.body = readFileSync(file, 'utf8');
+  } else {
+    comment.body = args[args.indexOf('--body') + 1];
+    comments.push(comment);
+  }
+  for (const [index, arg] of args.entries()) {
+    if (arg !== '--attach') continue;
+    const [path, alt] = args[index + 1].split('#');
+    if (!existsSync(path)) process.exit(1);
+    comment.body += '\n![' + alt + '](https://example.invalid/image.png)';
+  }
+  writeFileSync(commentFile, JSON.stringify(comments));
+  console.log(comment.url);
+  process.exit(0);
+}
 if (args[0] === 'pr' && args[1] === 'list') {
   console.log('FAKE-PR-LIST #1 add dark mode (open)');
   process.exit(0);

@@ -2,6 +2,7 @@
 import { runAffectedTests } from './features.ts';
 import { addCheck, checksText, dropCheck } from './check-commands.ts';
 import { health } from './health.ts';
+import { recordScreenshots } from './screenshots.ts';
 import { recordEvidence } from './evidence.ts';
 import { markRequest, recordOutcome, routineBaseline, startRequest } from './turnaround.ts';
 import { timingText } from './timing.ts';
@@ -123,6 +124,8 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate attach <id>                                 print a crew member's results and follow it while it runs
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
+  mate screenshots [<id>] [--attach "file.png#Description"]... [--pr <url>]
+  mate screenshots [<id>] --no-screen | --reason <why>
   mate verify <id>                                 record sanitized verification JSON from stdin for this accepted revision
   mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--not-a-secret <file>]... [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
@@ -345,7 +348,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   // A satellite home (config/satellite.json) is another machine's crew: its crew members report here, and the PC runs everything else.
   const timingArgs = cmd === 'timing' ? parse(rest, { routine: { type: 'boolean' }, 'defer-brief': { type: 'boolean' } }) : null;
   const timingWrite = ['start', 'brief', 'wait', 'resume', 'outcome'].includes(timingArgs?.positionals[0] ?? '');
-  if (isSatellite(env) && (timingWrite || !['report', 'preflight', 'help', '--version', 'status', 'timing'].includes(cmd))) {
+  if (isSatellite(env) && (timingWrite || !['report', 'preflight', 'screenshots', 'help', '--version', 'status', 'timing'].includes(cmd))) {
     throw new Error(`This is a satellite home of another machine's mate: its crew members are started, watched and closed from there, so "${cmd || 'mate'}" does not run here. (mate report and mate status do.)`);
   }
   // mate models only reads; with a word after it, it writes config.json.
@@ -763,6 +766,26 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       return 0;
     }
 
+    case 'screenshots': {
+      const { values, positionals } = parse(rest, {
+        attach: { type: 'string', multiple: true },
+        pr: { type: 'string' },
+        'no-screen': { type: 'boolean' },
+        reason: { type: 'string' },
+      });
+      const id = env.MATE_TASK ?? crewMember(env)?.id;
+      if (positionals.length > 1 || (!id && !positionals[0]) || (id && positionals[0] && positionals[0] !== id)) {
+        throw new Error('Give one build id. Crew members can only record screenshots for their own build.');
+      }
+      out(recordScreenshots(id ?? resolveId(positionals[0]!, env), {
+        attach: values.attach as string[] | undefined,
+        pr: values.pr as string | undefined,
+        noScreen: Boolean(values['no-screen']),
+        reason: values.reason as string | undefined,
+      }, env));
+      return 0;
+    }
+
     case 'verify': {
       const { positionals } = parse(rest, {});
       if (positionals.length !== 1) throw new Error('verify needs one build id and evidence JSON on stdin');
@@ -800,6 +823,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           method: method as 'squash' | 'merge' | 'rebase' | undefined,
         },
         env,
+        out,
       );
       for (const line of lines) out(line);
       return 0;
