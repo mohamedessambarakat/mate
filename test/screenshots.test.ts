@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
+import { screenshotLine } from '../src/screenshots.ts';
 import { taskDataDir } from '../src/paths.ts';
 import { briefFile } from '../src/tasks.ts';
 import { reviewed } from './review-fixture.ts';
@@ -205,4 +206,53 @@ it('gives a Codex builder write access to exactly its own task and data folders'
   assert.equal(command.match(/--add-dir/g)?.length, 2);
   assert.ok(command.includes(taskDataDir(id, env)));
   assert.ok(command.includes(join(env.MATE_HOME!, 'state', 'tasks', id)));
+});
+
+it('reports the first line of real GitHub CLI upload errors', async (t) => {
+  const b = await build(t);
+  for (const error of [
+    'attaching files requires write access to the repository\nno comment was posted',
+    '/x/after.png: image must be at most 10.00 MiB',
+    'Get "https://api.github.com/user": dial tcp: connection refused',
+    'To get started with GitHub CLI, please run:  gh auth login',
+  ]) {
+    await t.test(error.split('\n')[0]!, () => {
+      const reason = error.split('\n')[0]!;
+      const result = b.record(['--pr', url, '--attach', 'after.png#After'], { FAKE_GH_ATTACHMENT_ERROR: error });
+      assert.notEqual(result.code, 0);
+      assert.ok(result.err.includes(reason), result.err);
+      assert.ok(b.status().includes(`Screenshots missing from the pull request: ${reason}.`));
+      assert.doesNotMatch(b.status(), /no comment was posted/);
+    });
+  }
+});
+
+it('recognizes template pages in any folder and excludes tests', async (t) => {
+  const b = await build(t);
+  const lineFor = (path: string) => screenshotLine(b.task, b.task.prHead!, b.env, { paths: [path] });
+  for (const path of [
+    'server/views/index.ejs', 'backend/app/views/home.html.erb', 'backend/templates/home.jinja',
+    'backend/templates/home.jinja2', 'backend/templates/home.j2', 'backend/resources/views/home.blade.php',
+    'docs/src/pages/index.astro', 'server/home.hbs', 'server/home.handlebars', 'server/home.mustache',
+    'server/home.pug', 'server/home.njk', 'server/home.liquid', 'server/home.twig', 'server/home.cshtml',
+    'server/home.razor', 'server/home.jsp',
+  ]) {
+    await t.test(path, () => assert.match(lineFor(path) ?? '', /Screenshots missing for this visible build/));
+  }
+  assert.equal(lineFor('src/__tests__/pages/index.astro'), undefined);
+  assert.equal(lineFor('web/Component.test.tsx'), undefined);
+  assert.equal(lineFor('web/index.spec.blade.php'), undefined);
+});
+
+it('removes only the partial new screenshot comment and preserves the complete one', async (t) => {
+  const b = await build(t);
+  const args = ['--pr', url, '--attach', 'before.png#Before', '--attach', 'after.png#After'];
+  assert.match(b.record(args).out, /Screenshots posted at/);
+  const before = readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8');
+  const error = 'failed to upload after.png: HTTP 502';
+  const result = b.record(args, { FAKE_GH_PARTIAL_ATTACHMENT_ERROR: error });
+  assert.notEqual(result.code, 0);
+  assert.ok(result.err.includes(error), result.err);
+  assert.ok(b.status().includes(error));
+  assert.equal(readFileSync(b.env.FAKE_GH_COMMENTS, 'utf8'), before);
 });

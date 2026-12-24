@@ -22,14 +22,15 @@ export interface ScreenshotEvidence {
 export const screenshotFolder = (id: string, env: NodeJS.ProcessEnv): string =>
   join(taskDataDir(id, env), 'screenshots');
 
-const screenFile = /\.(html?|css|scss|sass|less|vue|svelte|jsx|tsx|storyboard|xib)$/i;
-const offScreenFile = /^(?:\.github\/|docs\/|(?:.*\/)?(?:tests?|__tests__|cli|scripts|backend|server|migrations)\/)|(?:^|\/)(?:README|CHANGELOG|LICENSE)(?:\.[^/]+)?$|\.(?:test|spec)\.[^/]+$/i;
+const screenFile = /\.(html?|css|scss|sass|less|vue|svelte|jsx|tsx|storyboard|xib|ejs|erb|jinja2?|j2|blade\.php|astro|hbs|handlebars|mustache|pug|njk|liquid|twig|cshtml|razor|jsp)$/i;
+const testFile = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^/]+$/i;
+const offScreenFile = /^(?:\.github\/|docs\/|(?:.*\/)?(?:cli|scripts|backend|server|migrations)\/)|(?:^|\/)(?:README|CHANGELOG|LICENSE)(?:\.[^/]+)?$/i;
 
 function isVisible(files: string[] | undefined, evidence: ScreenshotEvidence | undefined): boolean {
   if (evidence?.noScreen) return false;
-  if (files?.some((file) => screenFile.test(file))) return true;
-  const possibleScreens = files?.filter((file) => !offScreenFile.test(file));
-  return Boolean(evidence) || !(files?.length && possibleScreens?.length === 0);
+  const candidates = files?.filter((file) => !testFile.test(file));
+  if (candidates?.some((file) => screenFile.test(file))) return true;
+  return Boolean(evidence) || !(files?.length && candidates?.every((file) => offScreenFile.test(file)));
 }
 
 export function screenshotLine(t: Task, head: string, env: NodeJS.ProcessEnv, opts: { paths?: string[]; base?: string; pr?: string } = {}): string | undefined {
@@ -88,40 +89,57 @@ function upload(t: Task, evidence: ScreenshotEvidence, url: string, env: NodeJS.
   }
   const marker = `<!-- mate-screenshots:${t.id} -->`;
   const body = `${marker}\n\n### Before and after\n\nScreenshots at \`${evidence.head}\`.`;
+  const invoke = (args: string[]) => runGh(args, cwd, { ...safeGitEnv(env), GH_PROMPT_DISABLED: '1' });
+  const failure = (result: ReturnType<typeof invoke>) =>
+    shortError(result.error?.message || result.stderr.trim() || result.stdout) || 'GitHub CLI failed';
   const call = (args: string[]): string => {
-    const result = runGh(args, cwd, { ...safeGitEnv(env), GH_PROMPT_DISABLED: '1' });
-    if (result.status !== 0) {
-      const output = (result.stderr || result.stdout).trim();
-      const summary = /^(?:gh:|Error:|unknown flag:|unknown command:|HTTP |GraphQL:|failed to upload|could not upload|attachment)/i.test(output) ? shortError(output) : '';
-      throw new Error(result.error ? shortError(result.error.message) : summary || 'GitHub CLI failed');
-    }
+    const result = invoke(args);
+    if (result.status !== 0) throw new Error(failure(result));
     return result.stdout.trim();
   };
   const args = attachmentArgs(t.id, env, evidence.attachments);
   const repository = `repos/${ref.owner}/${ref.repo}/issues`;
-  const pages = JSON.parse(call(['api', '--hostname', 'github.com', '--paginate', '--slurp',
-    `${repository}/${ref.number}/comments?per_page=100`])) as { id?: number; body?: string; user?: { id?: number } }[][];
-  const marked = pages.flat().filter((entry) => entry.body?.startsWith(marker));
-  const account = marked.length ? Number(call(['api', '--hostname', 'github.com', 'user', '--jq', '.id'])) : undefined;
+  const comments = () => (JSON.parse(call(['api', '--hostname', 'github.com', '--paginate', '--slurp',
+    `${repository}/${ref.number}/comments?per_page=100`])) as { id?: number; body?: string; user?: { id?: number } }[][]).flat();
+  const accountId = () => Number(call(['api', '--hostname', 'github.com', 'user', '--jq', '.id']));
+  const remove = (id: number) => call(['api', '--hostname', 'github.com', '-X', 'DELETE', `${repository}/comments/${id}`]);
+  const existing = comments();
+  const marked = existing.filter((entry) => entry.body?.startsWith(marker));
+  const account = marked.length ? accountId() : undefined;
 
   const temp = mkdtempSync(join(tmpdir(), 'mate-screenshot-comment-'));
-  let comment: string;
+  let posted: ReturnType<typeof invoke>;
   try {
     const bodyFile = join(temp, 'body.md');
     writeFileSync(bodyFile, body);
-    comment = call(['pr', 'comment', url, '--body-file', bodyFile, ...args]);
+    posted = invoke(['pr', 'comment', url, '--body-file', bodyFile, ...args]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-  const newId = comment.startsWith(url) && /^#issuecomment-([0-9]+)$/.exec(comment.slice(url.length))?.[1];
-  if (!newId) throw new Error('GitHub CLI did not return a screenshot comment URL');
+  const comment = posted.stdout.trim();
+  const newId = comment.startsWith(url) ? Number(/^#issuecomment-([0-9]+)$/.exec(comment.slice(url.length))?.[1]) : NaN;
+  const validId = Number.isSafeInteger(newId) && newId > 0;
+  if (posted.status !== 0) {
+    const reason = failure(posted);
+    if (validId && !existing.some((entry) => entry.id === newId)) {
+      try {
+        const author = account ?? accountId();
+        const partial = comments().find((entry) => entry.id === newId);
+        if (author > 0 && partial?.user?.id === author && partial.body?.startsWith(marker)) remove(newId);
+      } catch (err) {
+        throw new Error(`${reason}. Could not remove the partial screenshot comment: ${shortError((err as Error).message)}`);
+      }
+    }
+    throw new Error(reason);
+  }
+  if (!validId) throw new Error('GitHub CLI did not return a screenshot comment URL');
 
   let cleanupWarning: string | undefined;
   for (const entry of marked) {
     const id = entry.id;
-    if (!account || entry.user?.id !== account || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || String(id) === newId) continue;
+    if (!account || entry.user?.id !== account || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || id === newId) continue;
     try {
-      call(['api', '--hostname', 'github.com', '-X', 'DELETE', `${repository}/comments/${id}`]);
+      remove(id);
     } catch (err) {
       cleanupWarning ??= `Could not remove the older screenshot comment: ${shortError((err as Error).message)}.`;
     }

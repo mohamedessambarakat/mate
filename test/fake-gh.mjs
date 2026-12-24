@@ -48,6 +48,10 @@ if (commentFile && args[0] === 'pr' && args[1] === 'comment') {
   }
   writeFileSync(commentFile, JSON.stringify(comments));
   console.log(comment.url);
+  if (process.env.FAKE_GH_PARTIAL_ATTACHMENT_ERROR) {
+    console.error(process.env.FAKE_GH_PARTIAL_ATTACHMENT_ERROR);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'list') {
