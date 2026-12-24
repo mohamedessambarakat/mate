@@ -1,10 +1,10 @@
 import { loadChecks, orphans } from './checks.ts';
-import { latencies, possibleRepeats, readHistory, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
+import { isCheckingSurvey, latencies, possibleRepeats, readHistory, SLOWDOWN_LIMIT, timeSpent } from './insights.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addItem, backlogActive, findItem } from './backlog.ts';
-import { findProject, loadProjects, type Project } from './config.ts';
+import { findProject, loadConfig, loadProjects, type Project } from './config.ts';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
 import { spawnMember } from './squad.ts';
@@ -20,7 +20,7 @@ interface Health {
 const releaseTitle = 'Release verification';
 const releaseBrief = [
   'Verify this revision locally using synthetic data only. No external writes, real accounts, paid calls or deploys.',
-  'Use docs/FEATURE-MAP.md and the project verification commands. Exercise each feature as a first-time user and try failure cases.',
+  'Use docs/FEATURE-MAP.md and the project verification commands. There is no diff to read: run the app and exercise each feature as a first-time user, then try failure cases.',
   'Include the commit, expected and observed outcomes, sanitized evidence, and every blocked or skipped flow.',
   'For each reproduced defect include one standalone line CONFIRMED <lowercase-hyphen-slug> followed by reproduction steps and evidence.',
   'Report one line COVERAGE <passed>/<total> for mapped features including blocked features in total.',
@@ -86,7 +86,10 @@ function summary(project: Project, tasks: Task[], records: Health, releases: Tas
   return lines.join('\n');
 }
 
-const isRelease = (t: Task): boolean => t.kind === 'survey' && t.title === releaseTitle && t.role === 'enduser';
+const isRelease = (t: Task): boolean => t.title === releaseTitle && isCheckingSurvey(t);
+
+const startRelease = (project: string, opts: { dryRun?: boolean }, env: NodeJS.ProcessEnv): ReturnType<typeof spawnMember> =>
+  spawnMember({ project, title: releaseTitle, kind: 'survey', role: 'reviewer', brief: releaseBrief, ...(loadConfig(env).categories ? { category: 'normal' } : {}) }, opts, env);
 
 /**
  * After a merge: start the release survey of a project that asked for one every so many merges (mate add --release-check), unless one
@@ -112,7 +115,7 @@ function startDueCheck(project: Project, every: number, env: NodeJS.ProcessEnv):
     const merged = tasks.filter(t => t.merge && t.merge.at > since).length;
     if (merged < every) return null;
     try {
-      const { task } = spawnMember({ project: project.name, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, {}, env);
+      const { task } = startRelease(project.name, {}, env);
       return `release check: ${merged} merges since the last one, so ${task.id} ${task.status === 'queued' ? 'is queued and starts when a lane is free' : task.status === 'failed' ? `was made but failed to start: ${task.summary ?? 'see mate status'}` : 'started'}`;
     } catch (err) {
       return `release check: due after ${merged} merges, but it could not start: ${(err as Error).message}`;
@@ -125,7 +128,7 @@ export function health(args: string[], env: NodeJS.ProcessEnv): string {
   const registered = findProject(loadProjects(env), name ?? '');
   const project = registered.name;
   if (action === 'release' && args.length <= 3 && (!key || key === '--dry-run')) {
-    const plan = spawnMember({ project, title: releaseTitle, kind: 'survey', role: 'enduser', brief: releaseBrief }, { dryRun: key === '--dry-run' }, env).text;
+    const plan = startRelease(project, { dryRun: key === '--dry-run' }, env).text;
     return key ? plan + '\n' + releaseBrief : plan;
   }
   const tasks = listTasks(env).filter(t => t.project === project);

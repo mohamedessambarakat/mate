@@ -58,7 +58,7 @@ export async function stages(failFirst: boolean): Promise<Stage[]> {
     const reviewers = () => {
       for (const r of b.reviews().filter((x) => x.status === 'running' && !verdicts.has(x.id))) {
         const again = verdicts.size > 0;
-        const verdict = failFirst && !again ? 'FAIL - wrong total' : 'PASS - INTERNAL - ran it';
+        const verdict = failFirst && !again ? 'FAIL - wrong total' : 'PASS - ran it';
         verdicts.set(r.id, '');
         say(again ? 'review of the fix starts' : 'review starts');
         later(again ? COST.recheck : COST.review, () => {

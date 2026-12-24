@@ -3,12 +3,12 @@ import { backlogActive, findItem, holdActive } from './backlog.ts';
 import { changeComparer, ownPaths } from './carry.ts';
 import { closeMember } from './close.ts';
 import { isSatellite, loadConfig } from './config.ts';
-import { owedChecks, tooLate, type CheckRole } from './checks.ts';
+import { owedChecks, tooLate } from './checks.ts';
 import { returnMessage, VALIDATE_MESSAGE } from './delivery.ts';
 import { withLock } from './fsx.ts';
 import { handoffHead } from './landing.ts';
 import { lockPath } from './paths.ts';
-import { docsOnly, highRisk, needsEnduser, reviewsOf, roleOf, roundLimit, standingReview, verdictOf } from './reviews.ts';
+import { docsOnly, highRisk, reviewsOf, roleOf, roundLimit, standingReview, verdictOf } from './reviews.ts';
 import { readSaid, unreadSaid } from './said.ts';
 import { isActive, memberRun, sendFollowUp, spawnMember } from './squad.ts';
 import { pendingMessages, sendMessage } from './steer.ts';
@@ -16,8 +16,7 @@ import { FINISHED, getTask, listTasks, logFile, mutateTask, requireTask, runnerA
 
 /**
  * The checks of a no-mistakes build, side by side and without a lead turn. A handoff (a `done` on a clean new commit) starts the
- * pipeline and mate's reviews of that same commit: a code review, and an enduser review once the work is known to need one
- * (needsEnduser): at once when an interface file changed, or after the code review when the build is low risk.
+ * pipeline and mate's independent review of that same commit.
  *
  *   a review fails           its findings go back in one message, which has the crew member stop the run first. The message waits for
  *                            the other reviews of the commit that are already working, at most MATE_REVIEW_WAIT_SECS (300) after the
@@ -92,31 +91,22 @@ function returnFindings(t: Task, reviews: Task[], heads: string[], env: NodeJS.P
   return out;
 }
 
-/** The reviews `target` still needs and code may start. */
-function missingReviews(t: Task, reviews: Task[], target: string, env: NodeJS.ProcessEnv): string[] {
+/** Whether `target` still needs a review that code may start. */
+function missingReview(t: Task, reviews: Task[], target: string, env: NodeJS.ProcessEnv): boolean {
   const own = ownPaths(t, target);
   const exempt = own && docsOnly(own.paths) && docsOnly(own.history) && !highRisk(t, own.paths, env);
   const same = changeComparer(t);
-  // A check of the user's that applies needs its review, whatever the change is. One added since the reviews began does not.
-  const asked = (role: CheckRole): boolean => {
-    const began = standingReview(reviews, 'reviewer', target, same).review ?? standingReview(reviews, 'enduser', target, same).review;
-    return owedChecks(t, target, env).owed.some((o) => o.role === role && !tooLate(o, began));
-  };
-  const wantsCode = !exempt || asked('reviewer');
-  const code = standingReview(reviews, 'reviewer', target, same);
-  // Until the review of this commit has a verdict, what an earlier commit got says nothing about it.
-  const known = code.review && verdictOf(code.review) ? code : { ui: false, look: false };
-  // Undecided waits for the code review, unless none is coming.
-  const facing = needsEnduser(t, reviews, known, own, env) ?? !wantsCode;
-  return (['reviewer', 'enduser'] satisfies CheckRole[]).filter((role) => {
-    if (latest(reviews, role, target)) return false;
-    const ofHandoff = latest(reviews, role, t.handoff as string);
-    // The review of the handoff is still going, failed, or ended without a verdict (the lead looks at that one).
-    if (ofHandoff && (!verdictOf(ofHandoff) || verdictOf(ofHandoff) === 'fail')) return false;
-    const last = reviews.filter((r) => roleOf(r) === role && verdictOf(r)).at(-1);
-    if (last && verdictOf(last) !== 'fail' && same(last.reviewHead ?? '', target)) return false;
-    return role === 'enduser' ? facing || asked(role) : wantsCode;
-  });
+  if (exempt) {
+    // A check of the user's that applies needs its review, whatever the change is. One added since the reviews began does not.
+    const began = standingReview(reviews, 'reviewer', target, same).review;
+    if (!owedChecks(t, target, env).owed.some((o) => !tooLate(o, began))) return false;
+  }
+  if (latest(reviews, 'reviewer', target)) return false;
+  const ofHandoff = latest(reviews, 'reviewer', t.handoff as string);
+  // The review of the handoff is still going, failed, or ended without a verdict (the lead looks at that one).
+  if (ofHandoff && verdictOf(ofHandoff) !== 'pass') return false;
+  const last = reviews.filter((r) => roleOf(r) === 'reviewer' && verdictOf(r)).at(-1);
+  return !(last && verdictOf(last) === 'pass' && same(last.reviewHead ?? '', target));
 }
 
 function step(id: string, env: NodeJS.ProcessEnv, now: number): string[] {
@@ -145,17 +135,16 @@ function step(id: string, env: NodeJS.ProcessEnv, now: number): string[] {
   const returned = returnFindings(t, reviews, [handoff, target], env, now);
   if (returned) return [...out, ...returned];
   if (checks()?.returned || checks()?.problem || roundLimit(id, reviews)) return out;
-  for (const role of missingReviews(t, reviews, target, env)) {
-    try {
-      const { task } = spawnMember({ review: id, role, brief: '', ...(t.mateAddress ? { mateAddress: t.mateAddress } : {}) }, {}, env);
-      out.push(`Started ${task.id} (${role}) on ${target}.`);
-      // Setting a review up takes seconds: the build may have been closed meanwhile.
-      if (!overlaps(getTask(id, env))) return [...out, ...closeMember(task.id, { force: true }, env)];
-    } catch (err) {
-      const problem = `the ${role} review of ${target.slice(0, 12)} could not start: ${(err as Error).message} Start it by hand: mate spawn --review ${id}${role === 'reviewer' ? '' : ` --role ${role}`}`;
-      note(t, { problem }, env);
-      return [...out, problem];
-    }
+  if (!missingReview(t, reviews, target, env)) return out;
+  try {
+    const { task } = spawnMember({ review: id, brief: '', ...(t.mateAddress ? { mateAddress: t.mateAddress } : {}) }, {}, env);
+    out.push(`Started ${task.id} (reviewer) on ${target}.`);
+    // Setting a review up takes seconds: the build may have been closed meanwhile.
+    if (!overlaps(getTask(id, env))) out.push(...closeMember(task.id, { force: true }, env));
+  } catch (err) {
+    const problem = `the reviewer review of ${target.slice(0, 12)} could not start: ${(err as Error).message} Start it by hand: mate spawn --review ${id}`;
+    note(t, { problem }, env);
+    out.push(problem);
   }
   return out;
 }

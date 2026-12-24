@@ -11,7 +11,7 @@ import { listTasks, type Task } from './tasks.ts';
  *
  *   test, lint   lives in the project, added by the build that fixes the mistake. The project's own suite or CI runs it from then on;
  *                here the gate only notices a build that deletes, skips or changes it.
- *   browser      steps the enduser review follows.
+ *   browser      steps the code review follows in the running app.
  *   question     something the code review must answer.
  *
  * waiting: `build` has to make it real. active: it holds for every build that changes a file it covers. removed: kept as a record.
@@ -223,12 +223,9 @@ function moreSuppressed(repo: string, base: string, head: string, files: readonl
   return files.length > 0 && count(head) > count(base);
 }
 
-export type CheckRole = 'reviewer' | 'enduser';
-
-/** A check one review of a build must answer. */
+/** A check the code review of a build must answer. */
 export interface Owed {
   check: Check;
-  role: CheckRole;
   /** The build's own check: the review proves it, by seeing it fail and pass. */
   prove?: boolean;
   /** The build this correction was about, so no earlier review can have covered it. */
@@ -255,10 +252,9 @@ export function owedChecks(t: Task, head: string, env: NodeJS.ProcessEnv, tip: s
   const broken: string[] = [];
   let suite: string | undefined | null = null;
   now.forEach((check, i) => {
-    const role: CheckRole = check.kind === 'browser' ? 'enduser' : 'reviewer';
     const mine = check.build === t.id;
     if (mine && check.kind !== 'question') {
-      owed.push({ check, role, prove: true, mine });
+      owed.push({ check, prove: true, mine });
       return;
     }
     if (check.state !== 'active') return;
@@ -266,7 +262,7 @@ export function owedChecks(t: Task, head: string, env: NodeJS.ProcessEnv, tip: s
     const hits = own ? own.paths.filter((p) => within(p, [...check.covers, ...live[i]!.covers])) : null;
     const applies = mine || !hits || hits.length > 0;
     if (check.kind === 'question' || check.kind === 'browser') {
-      if (applies) owed.push({ check, role, ...(mine ? { mine } : {}) });
+      if (applies) owed.push({ check, ...(mine ? { mine } : {}) });
       return;
     }
     const files = [check.at!.file, live[i]!.at!.file];
@@ -286,7 +282,7 @@ export function owedChecks(t: Task, head: string, env: NodeJS.ProcessEnv, tip: s
       else if (applies && !text(repo, head, check.at!.file)?.includes(check.at!.name)) why = 'this build started before it was added, so nothing has run it here (take it from the default branch)';
       else if (noCi && applies) why = 'no CI runs it for this project';
     }
-    if (why) owed.push({ check, role, why });
+    if (why) owed.push({ check, why });
   });
   return { owed, broken, lost };
 }
@@ -389,26 +385,22 @@ export function takeAnswers(review: Task, build: Task, note: string, env: NodeJS
 
 // ---------- the merge ----------
 
-/** What the reviews that count for `head` still owe. `why` refuses the landing; `notes` are worth a line in its output. */
-export function openChecks(t: Task, owes: typeof NONE, reviews: Partial<Record<CheckRole, Task>>): { why: string | null; notes: string[] } {
+/** What the review that counts for `head` still owes. `why` refuses the landing; `notes` are worth a line in its output. */
+export function openChecks(t: Task, owes: typeof NONE, review: Task | undefined): { why: string | null; notes: string[] } {
   const notes = owes.lost.map((l) => `check ${l.id}: ${l.path} is gone from the project, so the check no longer watches it. Tell the user, and point it at the right place or drop it.`);
   if (owes.broken.length) return { notes, why: `this build takes away what the user asked to keep:\n${owes.broken.map((b) => `  - ${b}`).join('\n')}\nHave it put back. Only the user can drop a check (mate checks ${t.project} drop <id>).` };
   const open: string[] = [];
-  const roles = new Set<CheckRole>();
   for (const o of owes.owed) {
-    const review = reviews[o.role];
-    if (tooLate(o, review ?? reviews.reviewer ?? reviews.enduser)) {
+    if (tooLate(o, review)) {
       notes.push(`check ${o.check.id} was added after this build's reviews began, so they did not answer it; it holds from the next build on.`);
       continue;
     }
     const answer = review?.answers?.[o.check.id];
-    const why = !review ? `no ${o.role} review yet` : !answer ? `${review.id} did not answer it` : !answer.pass ? `${review.id} says it fails` : o.prove ? proofProblem(t, o.check, answer, review.reviewHead as string) : null;
+    const why = !review ? 'no review yet' : !answer ? `${review.id} did not answer it` : !answer.pass ? `${review.id} says it fails` : o.prove ? proofProblem(t, o.check, answer, review.reviewHead as string) : null;
     if (!why) continue;
     open.push(`  - ${o.check.id} ("${o.check.says}"): ${why}`);
-    roles.add(o.role);
   }
-  const again = [...roles].map((r) => `mate spawn --review ${t.id}${r === 'enduser' ? ' --role enduser' : ''}`).join(' and ');
-  return { notes, why: open.length ? `checks from the user's earlier corrections are open:\n${open.join('\n')}\nA new review of the accepted commit is asked for them: ${again}` : null };
+  return { notes, why: open.length ? `checks from the user's earlier corrections are open:\n${open.join('\n')}\nA new review of the accepted commit is asked for them: mate spawn --review ${t.id}` : null };
 }
 
 /**

@@ -8,14 +8,14 @@ import { writeJsonAtomic } from '../src/fsx.ts';
 import { cli, cloneOf, git } from './helpers.ts';
 import { handoffBuild } from './overlap-fixture.ts';
 
-const INTERNAL = 'PASS - INTERNAL - ran it';
+const PASS = 'PASS - ran it';
 const add = (env: NodeJS.ProcessEnv, more: object = {}): string => {
   addCheck('repo', { kind: 'question', says: 'The greeting is friendly.', covers: ['a.txt'], ...more }, env);
   return loadChecks('repo', env).at(-1)!.id;
 };
 /** A browser check another build proved earlier. */
-const addProvenBrowser = (env: NodeJS.ProcessEnv): string => {
-  const id = add(env, { says: 'The button stays in view.' });
+const addProvenBrowser = (env: NodeJS.ProcessEnv, covers = ['a.txt']): string => {
+  const id = add(env, { says: 'The button stays in view.', covers });
   const file = join(env.MATE_HOME as string, 'data', 'checks.json');
   const store = JSON.parse(readFileSync(file, 'utf8'));
   Object.assign(store.repo.at(-1), { kind: 'browser', how: 'Open the page.' });
@@ -46,24 +46,25 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
       assert.deepEqual(b.reviews().map((r) => [r.role, r.asks]), [['reviewer', [question]]]);
       assert.match(brief(b.env, b.review()!.id), new RegExp(`## Checks from the user's earlier corrections[\\s\\S]*${question} \\(question\\): The greeting is friendly\\. Answer \\[check:${question} pass\\]`));
       assert.match(cli(b.env, ['status', b.id]).out, new RegExp(`check: +${question} - to be answered by the reviewer review: The greeting`));
-      assert.throws(() => b.verdict(b.review(), INTERNAL), /no answer/);
-      b.verdict(b.review(), `${INTERNAL} [check:${question} pass]`);
+      assert.throws(() => b.verdict(b.review(), PASS), /no answer/);
+      b.verdict(b.review(), `${PASS} [check:${question} pass]`);
       assert.match(cli(b.env, ['status', b.id]).out, new RegExp(`check: +${question} - pass \\(${b.review()!.id}\\)`));
     } finally {
       b.end();
     }
   });
 
-  it('starts an enduser review for a browser check although no interface file changed, and a failed one goes back like any finding', async () => {
-    const b = await handoffBuild();
+  it('gives a browser check to the one code review, also for documentation, and a failed one goes back like any finding', async () => {
+    const b = await withFiles(['docs/guide.md']);
     try {
-      const id = addProvenBrowser(b.env);
-      b.handoff({ 'a.txt': 'hidden\n' });
+      const id = addProvenBrowser(b.env, ['docs/']);
+      b.handoff({ 'docs/guide.md': 'hidden\n' });
       b.look();
-      assert.deepEqual(b.reviews().map((r) => [r.role, r.asks]).sort(), [['enduser', [id]], ['reviewer', undefined]]);
+      assert.deepEqual(b.reviews().map((r) => [r.role, r.asks]), [['reviewer', [id]]]);
+      assert.match(brief(b.env, b.review()!.id), new RegExp(`${id} \\(in the browser\\): The button stays in view\\. Steps: Open the page\\.`));
       b.inbox();
-      b.verdict(b.review(), INTERNAL);
-      b.verdict(b.review('enduser'), `FAIL - it is hidden [check:${id} fail]`);
+      assert.throws(() => b.verdict(b.review(), PASS), /no answer/);
+      b.verdict(b.review(), `FAIL - it is hidden [check:${id} fail]`);
       b.look();
       assert.match(b.inbox().join(), /it is hidden/);
     } finally {
@@ -78,7 +79,7 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
       const reviewed = b.handoff({ 'a.txt': 'hi\n' });
       b.look();
       b.inbox();
-      b.verdict(b.review(), `${INTERNAL} [check:${id} pass]`);
+      b.verdict(b.review(), `${PASS} [check:${id} pass]`);
       b.verify(reviewed);
       const rebased = b.rebase(reviewed);
       b.deliver(rebased);
@@ -95,14 +96,14 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
       const reviewed = c.handoff({ 'a.txt': 'hi\n' });
       c.look();
       c.inbox();
-      c.verdict(c.review(), `${INTERNAL} [check:${id} pass]`);
+      c.verdict(c.review(), `${PASS} [check:${id} pass]`);
       // The pipeline changes another file: the build as a whole still touches the area.
       const head = c.pipelineCommit(reviewed, { 'src/b.ts': 'export {};\n' });
       c.deliver(head);
       c.look();
       assert.deepEqual([c.review()!.reviewSince, c.review()!.asks], [reviewed, [id]]);
-      assert.throws(() => c.verdict(c.review(), INTERNAL), /no answer/);
-      c.verdict(c.review(), `${INTERNAL} [check:${id} pass]`);
+      assert.throws(() => c.verdict(c.review(), PASS), /no answer/);
+      c.verdict(c.review(), `${PASS} [check:${id} pass]`);
       c.verify(head);
       const merged = c.merge(['a.txt', 'src/b.ts']);
       assert.equal(merged.code, 0, merged.err);
@@ -122,12 +123,12 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
       b.look();
       addProvenBrowser(b.env);
       b.look();
-      b.verdict(b.review(), INTERNAL);
+      b.verdict(b.review(), PASS);
       b.verify(head);
       b.deliver(head);
       b.look();
       b.look();
-      assert.equal(b.reviews().length, 1, 'no enduser review either');
+      assert.equal(b.reviews().length, 1, 'nor for the browser check');
       const merged = b.merge(['a.txt']);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`check ${late} was added after this build's reviews began`));

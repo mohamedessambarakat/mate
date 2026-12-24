@@ -9,10 +9,10 @@ These test files give focused feedback before opening a PR. The regular test sui
 | User messages in a crew tab | src/said.ts | test/said.test.ts | |
 | Crew startup and watcher wakes | src/watch.ts, src/squad.ts, src/tasks.ts, src/status.ts, src/report.ts | test/supervision.test.ts | Crew setup and landing |
 | Accepted revision evidence | src/evidence.ts, src/reviews.ts, src/landing.ts, src/merge.ts, src/pr.ts | test/evidence.test.ts | |
-| When an enduser review is needed | src/reviews.ts, roles/reviewer.md, roles/enduser.md | test/look-only.test.ts | |
+| The review a landing needs | src/reviews.ts, roles/reviewer.md | test/review-gate.test.ts | |
 | Model updates | src/models.ts, src/model-probe.ts, src/settings.ts, src/setup.ts, src/digest.ts | test/models.test.ts | |
 | Merge pre-approvals | src/preapproval.ts, src/risky.ts, src/projects.ts | test/preapproval.test.ts, test/preapproval-away.test.ts | |
 | Turnaround measurement | src/timing.ts, src/turnaround.ts, src/control.ts | test/timing.test.ts | |
-| Overlapping checks | src/overlap.ts, src/carry.ts | test/overlap-handoff.test.ts, test/overlap-return.test.ts, test/overlap-deliver.test.ts, test/carry.test.ts, test/look-only.test.ts | |
+| Overlapping checks | src/overlap.ts, src/carry.ts | test/overlap-handoff.test.ts, test/overlap-return.test.ts, test/overlap-deliver.test.ts, test/carry.test.ts, test/review-gate.test.ts | |
 | Test setup for the pipeline | src/detect.ts, src/nmconfig.ts, src/testsetup.ts | test/test-setup.test.ts | |
 | Crew setup and landing | src/squad.ts, src/landing.ts | test/flow.test.ts, test/home.test.ts, test/safety-pr.test.ts | |

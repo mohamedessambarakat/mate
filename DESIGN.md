@@ -59,7 +59,7 @@ A face is a rounded square in the crew member's colour. Its expression is its st
 | Failed | X eyes, one shake |
 | Queued | sleepy, faded |
 
-Props: designer beret, debugger magnifier, enduser phone, reviewer glasses, researcher book, backend headphones. A role without a prop shows the bare face.
+Props: designer beret, debugger magnifier, reviewer glasses, researcher book, backend headphones. A role without a prop shows the bare face.
 
 ## Page
 

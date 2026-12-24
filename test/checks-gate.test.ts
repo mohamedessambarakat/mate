@@ -81,23 +81,22 @@ describe('a check needs a proof before it counts', () => {
     assert.match(s.list(), /NOBODY makes it real/);
   });
 
-  it('a browser check is proven and later followed by the enduser review', (t) => {
+  it('a browser check is proven and later answered by the code review, and blocks until then', (t) => {
     const s = shop(t);
     const b = s.build('one', { 'src/menu.js': 'wrong\n' });
     const wrong = b.head();
     s.add({ kind: 'browser', says: 'The buy button stays visible on a phone.', how: 'Open the cart at 375 px: the button is in view.', covers: ['src/menu.js'], build: 'one' });
     const id = first(s);
     b.done({ 'src/menu.js': 'right\n' });
-    b.review();
-    assert.throws(() => b.merge(), new RegExp(`enduser review is required .*${id}`));
-    b.review(b.proof(id, wrong, ''), 'enduser');
+    assert.throws(() => b.merge(), new RegExp(`independent review .*${id}`));
+    assert.throws(() => b.review(), new RegExp(`asks about ${id}.*no answer`));
+    b.review(b.proof(id, wrong, ''));
     b.merge();
     const later = s.build('two', { 'src/menu.js': 'wrong again\n' });
-    later.review();
-    assert.throws(() => later.merge(), /enduser review is required/);
-    later.review('', 'enduser', `FAIL - hidden on a phone [check:${id} fail]`);
-    assert.throws(() => later.merge(), /enduser review is required/);
-    later.review(`[check:${id} pass]`, 'enduser');
+    assert.throws(() => later.review(), new RegExp(`asks about ${id}.*no answer`));
+    later.review('', `FAIL - hidden on a phone [check:${id} fail]`);
+    assert.throws(() => later.merge(), /independent review/);
+    later.review(`[check:${id} pass]`);
     later.merge();
     assert.equal(s.check(id)!.asked, 1);
     assert.ok(s.check(id)!.lastFail, 'its failure is remembered');
@@ -128,7 +127,7 @@ describe('which builds a check holds', () => {
     const id = first(s);
     const b = s.build('two', { 'src/menu.js': 'cold\n' });
     assert.throws(() => b.review(), new RegExp(`asks about ${id}`));
-    b.review('', 'reviewer', `FAIL - cold [check:${id} fail]`);
+    b.review('', `FAIL - cold [check:${id} fail]`);
     assert.throws(() => b.merge(), /independent review/);
     const r = b.review(`[check:${id} pass]`);
     mutateTask(r.id, () => ({ answers: {} }), s.env);

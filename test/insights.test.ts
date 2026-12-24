@@ -371,7 +371,7 @@ describe('release checks after merges', () => {
       assert.equal(landed.code, 0, landed.err);
       assert.match(landed.out, /release check: 3 merges since the last one, so release-verification started/, 'the merge itself starts it');
       assert.equal(surveys().length, 1);
-      assert.equal(surveys()[0]!.role, 'enduser');
+      assert.equal(surveys()[0]!.role, 'reviewer');
       assert.equal(due(), null, 'one at a time');
       saveTask({ ...surveys()[0]!, status: 'closed' }, env);
       assert.equal(due(), null, 'the merges it covered do not count again');
@@ -418,7 +418,7 @@ it('health splits the hours between building and checking', () => {
     saveTask(task('open', { mode: 'direct-PR', status: 'running' }), env);
     appendStatus('build', formatStatusLine('done', 'first', { at: start + 3600 }), env);
     appendStatus('build', formatStatusLine('done', 'second', { at: start + 3 * 3600 }), env);
-    appendStatus('review', formatStatusLine('done', 'PASS - INTERNAL - ok', { at: start + 3600 }), env);
+    appendStatus('review', formatStatusLine('done', 'PASS - ok', { at: start + 3600 }), env);
     assert.match(health().out, /building 3\.0, checking 2\.0 \(40%\)/);
   } finally {
     cleanup(dir);

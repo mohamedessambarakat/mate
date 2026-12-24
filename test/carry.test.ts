@@ -163,10 +163,10 @@ describe('a review of only a difference', () => {
     assert.match(high.check(recheck(high)) ?? 'passed', /high-impact work needs a full review/);
   });
 
-  it('keeps a user-facing verdict: the enduser review stays required although the difference is internal', (t) => {
+  it('builds on a review whose verdict has the old wording', (t) => {
     const b = reviewedBuild(t);
     const head = recheck(b);
     mutateTask('build-review', () => ({ reviewVerdict: 'ui', summary: 'PASS - UI - seen' }), b.env);
-    assert.match(b.check(head) ?? 'passed', /enduser review is required/);
+    assert.equal(b.check(head), null);
   });
 });

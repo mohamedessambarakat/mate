@@ -1,7 +1,7 @@
 import { linkRequest, readRequest } from './turnaround.ts';
 import { reviewHead, workState } from './landing.ts';
 import { askSection, makeText, ownChecks, owedChecks, type Owed } from './checks.ts';
-import { LOOK_VERDICT, reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
+import { reviewBrief, reviewLines, reviewsOf, roundLimit } from './reviews.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -135,8 +135,8 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
   if (sessionNotes) parts.push(sessionNotes);
   if (kindOf(t) === 'survey' && !t.reviewOf) parts.push(surveyContract(t));
   if (t.reviewOf) {
-    // The code review's own checks belong to the reviewer role; a reviewer of another role (an enduser) keeps only the no-change
-    // rule and the verdict, judged by its role.
+    // The code review's own checks belong to the reviewer role; a reviewer of another role keeps only the no-change rule
+    // and the verdict, judged by its role.
     const codeReview = (t.role ?? 'reviewer') === 'reviewer';
     const checks = codeReview
       ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
@@ -147,12 +147,11 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
       if (revision.tests?.length) {
         parts.push(`The mapped Node runner passed these paths at the accepted commit: ${revision.tests.join(', ')}. Use matching evidence where it covers a criterion. Inspect the tests independently and run checks for evidence gaps and the behavior your review owns.`);
       }
-      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? `For PASS, judge the whole change. Use "PASS - UI - <evidence>" when it adds or changes what a user can do or how the app responds: a flow, a form, navigation, an interaction, a command's behavior. Use "${LOOK_VERDICT}" when only the look or the wording of something existing changed (spacing, color, copy): open each changed page yourself in a locally running copy, at phone and desktop width, and save a screenshot in ${slash(taskDataDir(t.id, env))} (mate checks that the image is there); no other person may look at it after you. In doubt, or when you cannot open the page, use UI. Use "PASS - INTERNAL - <evidence>" when a user sees no difference.` : 'For PASS use "PASS - <evidence>".'} For a reproducible failure use "FAIL - <findings>".`);
+      parts.push(`Review only clean commit ${t.reviewHead}. Independently assess every outcome against the original criteria. Reproduce behavior when matching evidence does not establish an outcome or your role requires exercising it. Check that tests derive expectations independently and catch plausible faults. Use mate report done with the verdict and observed evidence. ${codeReview ? `When a user can see or feel the change, run the app or command yourself and use the affected flow; with a screen, save screenshots in ${slash(taskDataDir(t.id, env))} and name them in the verdict. ` : ''}For PASS judge the whole change and use "PASS - <evidence>". For a reproducible failure use "FAIL - <findings>".`);
     }
-    const verdict = codeReview && t.reviewHead ? `PASS - UI - <evidence>, ${LOOK_VERDICT} or PASS - INTERNAL - <evidence>` : 'PASS - <findings>';
     const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
     parts.push(
-      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - ${verdict} only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
+      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - PASS - <evidence> only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
     );
   }
   const role = roleFor(t, env);
@@ -373,7 +372,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     reviewSince = own.since;
   }
   // The user's earlier corrections this review has to answer (checks.ts), whoever wrote its brief.
-  const owed: Owed[] = built && target ? owedChecks(built, target, env).owed.filter((o) => o.role === role?.name) : [];
+  const owed: Owed[] = built && target && role?.name === 'reviewer' ? owedChecks(built, target, env).owed : [];
   if (owed.length) input = { ...input, brief: `${input.brief.trim()}\n\n${askSection(owed, target as string)}` };
   const wanted = { ...input, ...(role?.category && !ownProfile ? { category: role.category } : {}), ...(built ? { builder: { agent: built.agent, model: built.model } } : {}) };
   const dispatched = resolveDispatch(wanted, config, {
@@ -1376,8 +1375,8 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (t.mode && accepted) lines.push(...reviewLines(t, accepted, env));
   if (t.mode && accepted && !t.merge && t.status !== 'closed') {
     const { owed, broken } = owedChecks(t, accepted, env);
-    const answered = (o: Owed): Task | undefined => reviewsOf(t, env).filter((r) => (r.role ?? 'reviewer') === o.role && r.answers?.[o.check.id]).at(-1);
-    lines.push(...owed.map((o) => `check:   ${o.check.id} - ${answered(o) ? `${answered(o)!.answers![o.check.id]!.pass ? 'pass' : 'FAIL'} (${answered(o)!.id})` : `${o.prove ? 'to be proven' : 'to be answered'} by the ${o.role} review`}: ${o.check.says}`), ...broken.map((b) => `check:   REMOVED by this build: ${b}`));
+    const answered = (o: Owed): Task | undefined => reviewsOf(t, env).filter((r) => (r.role ?? 'reviewer') === 'reviewer' && r.answers?.[o.check.id]).at(-1);
+    lines.push(...owed.map((o) => `check:   ${o.check.id} - ${answered(o) ? `${answered(o)!.answers![o.check.id]!.pass ? 'pass' : 'FAIL'} (${answered(o)!.id})` : `${o.prove ? 'to be proven' : 'to be answered'} by the reviewer review`}: ${o.check.says}`), ...broken.map((b) => `check:   REMOVED by this build: ${b}`));
   }
   const tested = accepted ? reviewRevision(t, accepted, env).tests : undefined;
   if (tested?.length) lines.push(`affected tests at ${accepted}: ${tested.join(', ')}`);
