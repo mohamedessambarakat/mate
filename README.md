@@ -317,6 +317,8 @@ mate: your right hand. Runs the crew.
   mate attach <id>                                 print a crew member's results and follow it while it runs
   mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
+  mate screenshots [<id>] [--attach "file.png#Description"]... [--pr <url>]
+  mate screenshots [<id>] --no-screen | --reason <why>
   mate verify <id>                                 record sanitized verification JSON from stdin for this accepted revision
   mate merge <id> [--approved] [--waive-pipeline] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--not-a-secret <file>]... [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
