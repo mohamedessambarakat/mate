@@ -167,7 +167,7 @@ export const HELP = `mate: your right hand. Runs the crew.
 Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'test-setup', 'spawn', 'checks', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'test-setup', 'spawn', 'checks', 'health', 'timing', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'preflight', 'attach', 'pr-check', 'screenshots', 'verify', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'models', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 /**
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
