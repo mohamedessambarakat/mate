@@ -217,8 +217,8 @@ describe('remote crew members: a build on the machine, end to end', () => {
       const reviewer = await waitFor(review, w.env, ['done', 'failed']);
       assert.equal(reviewer.reviewHead, head);
       assert.equal(git(reviewer.cwd, 'rev-parse', 'HEAD').trim(), head);
-      assert.throws(() => reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output', {}, w.env), /asks about the-words-are-friendly/);
-      reportStatus(review, 'done', 'PASS - INTERNAL - checked the remote output [check:the-words-are-friendly pass]', {}, w.env);
+      assert.throws(() => reportStatus(review, 'done', 'PASS - checked the remote output', {}, w.env), /asks about the-words-are-friendly/);
+      reportStatus(review, 'done', 'PASS - checked the remote output [check:the-words-are-friendly pass]', {}, w.env);
       const closed = cli(w.env, ['close', review]);
       assert.equal(closed.code, 0, closed.err);
       reviewed(w.env, id, false);

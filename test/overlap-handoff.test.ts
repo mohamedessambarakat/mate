@@ -3,10 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { reportStatus } from '../src/report.ts';
-import { getTask, listTasks, mutateTask } from '../src/tasks.ts';
+import { getTask, listTasks, mutateTask, saveTask } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
 import { cleanup, cli, git, idFrom, makeHome, makeRepo, startBacklog, waitFor } from './helpers.ts';
-import { LOOK, saveScreenshot } from './review-fixture.ts';
 import { handoffBuild } from './overlap-fixture.ts';
 import { BRIEF, prProject } from './safety-fixture.ts';
 
@@ -31,7 +30,6 @@ describe('the handoff of a no-mistakes build', () => {
       assert.equal(b.build().prHead, undefined, 'long before there is a PR');
       assert.notEqual(review.cwd, b.worktree, 'in its own checkout');
       assert.equal(git(review.cwd, 'rev-parse', 'HEAD').trim(), head);
-      assert.equal(b.review('enduser'), undefined, 'no user-facing file changed');
       // The same done again, and further looks, start nothing.
       reportStatus(b.id, 'done', 'work is ready', {}, b.env);
       b.look();
@@ -54,114 +52,67 @@ describe('the handoff of a no-mistakes build', () => {
     }
   });
 
-  it('starts the enduser review too when an interface file changed, or once the code review calls the work user-facing', async () => {
-    const ui = await handoffBuild();
-    const found = await handoffBuild();
-    try {
-      const head = ui.handoff({ 'src/App.tsx': 'export {};\n' });
-      ui.look();
-      assert.deepEqual(ui.reviews().map((r) => [r.role, r.reviewHead]).sort(), [['enduser', head], ['reviewer', head]]);
-      found.handoff();
-      found.look();
-      found.verdict(found.review(), 'PASS - UI - changes what the command prints');
-      found.look();
-      assert.equal(found.review('enduser')?.reviewHead, found.review()!.reviewHead);
-    } finally {
-      ui.end();
-      found.end();
-    }
-  });
-
-  it('holds the enduser review of a low-risk interface change until the code review calls it user-facing', async () => {
-    const cases = [
-      { verdict: 'PASS - UI - adds a button', roles: ['enduser', 'reviewer'] },
-      { verdict: 'PASS - INTERNAL - renames a prop', roles: ['enduser', 'reviewer'] },
-      { verdict: LOOK, roles: ['reviewer'] },
+  it('starts exactly one review for a change to an interface file, whatever its risk or the verdict', async () => {
+    const cases: [string[], Record<string, string>, string][] = [
+      [[], { 'src/App.tsx': 'export {};\n' }, 'PASS - adds a button, used it'],
+      [['--risk', 'low'], { 'src/App.tsx': 'export {};\n' }, 'PASS - UI - adds a button'],
+      [['--risk', 'high'], { 'src/cart.css': 'a {}\n', 'vercel.json': '{}\n' }, 'PASS - checked'],
     ];
-    for (const { verdict, roles } of cases) {
-      const b = await handoffBuild({}, ['--risk', 'low']);
+    for (const [args, files, verdict] of cases) {
+      const b = await handoffBuild({}, args);
       try {
-        b.handoff({ 'src/App.tsx': 'export {};\n' });
+        const head = b.handoff(files);
         b.look();
         b.look();
-        assert.deepEqual(b.reviews().map((r) => r.role), ['reviewer'], 'only the code review at first');
-        saveScreenshot(b.env, b.review()!.id);
         b.verdict(b.review(), verdict);
         b.look();
-        assert.deepEqual(b.reviews().map((r) => r.role).sort(), roles, verdict);
+        assert.deepEqual(b.reviews().map((r) => [r.role, r.reviewHead]), [['reviewer', head]], args.join(' '));
       } finally {
         b.end();
       }
     }
   });
 
-  it('starts both reviews at once for an interface change of normal risk, or of low risk on a risky path', async () => {
-    const cases: [string, Record<string, string>][] = [
-      ['normal', { 'src/App.tsx': 'export {};\n' }],
-      ['low', { 'src/App.tsx': 'export {};\n', 'vercel.json': '{}\n' }],
-    ];
-    for (const [risk, files] of cases) {
-      const b = await handoffBuild({}, ['--risk', risk]);
-      try {
-        b.handoff(files);
-        b.look();
-        assert.deepEqual(b.reviews().map((r) => r.role).sort(), ['enduser', 'reviewer'], risk);
-      } finally {
-        b.end();
-      }
-    }
-  });
-
-  it('starts no enduser review from what an earlier, different commit got', async () => {
-    // One whose files show the interface at low risk, and one of any risk that only the reviewer called user-facing.
-    for (const [args, file] of [[['--risk', 'low'], 'src/App.tsx'], [[], 'src/a.ts']] as const) {
-      const b = await handoffBuild({}, [...args]);
-      try {
-        const before = b.handoff({ [file]: 'export const showButton = true;\n' });
-        b.look();
-        b.verdict(b.review(), 'PASS - UI - adds a button');
-        b.look();
-        b.verdict(b.review('enduser'), 'PASS - used the button');
-        const after = b.pipelineCommit(before, { [file]: 'export {};\n' });
-        b.deliver(after);
-        const roles = () => b.reviews().filter((r) => r.reviewHead === after).map((r) => r.role).sort();
-        b.look();
-        b.look();
-        assert.deepEqual(roles(), ['reviewer'], `${file}: waits for the review of this commit`);
-        b.verdict(b.review(), 'PASS - UI - changes the button');
-        b.look();
-        assert.deepEqual(roles(), ['enduser', 'reviewer'], file);
-      } finally {
-        b.end();
-      }
-    }
-  });
-
-  it('starts the enduser review again after one failed, also when no interface file changed', async () => {
+  it('starts one review again for a delivered commit that differs from the reviewed one', async () => {
     const b = await handoffBuild();
     try {
-      b.handoff();
+      const before = b.handoff({ 'src/App.tsx': 'export const showButton = true;\n' });
       b.look();
-      b.verdict(b.review(), 'PASS - INTERNAL - ran it');
-      const asked = cli(b.env, ['spawn', '--review', b.id, '--role', 'enduser'], '');
-      assert.equal(asked.code, 0, asked.err);
-      b.verdict(b.review('enduser'), 'FAIL - the menu does not open');
+      b.verdict(b.review(), 'PASS - used the button');
+      const after = b.pipelineCommit(before, { 'src/App.tsx': 'export {};\n' });
+      b.deliver(after);
       b.look();
-      b.inbox();
-      const fixed = b.handoff({ 'src/a.ts': 'export const a = 2;\n' });
       b.look();
-      assert.equal(b.review('enduser')?.reviewHead, fixed);
+      assert.deepEqual(b.reviews().map((r) => [r.role, r.reviewHead]).sort(), [['reviewer', before], ['reviewer', after]].sort());
     } finally {
       b.end();
     }
   });
 
-  it('does not wait for a code review that is not coming: documentation under an interface folder', async () => {
+  it('starts no review for documentation, also under an interface folder', async () => {
     const b = await handoffBuild({}, ['--risk', 'low']);
     try {
       b.handoff({ 'docs/pages/a.md': 'words\n' });
       b.look();
-      assert.deepEqual(b.reviews().map((r) => r.role), ['enduser']);
+      assert.deepEqual(b.reviews(), []);
+    } finally {
+      b.end();
+    }
+  });
+
+  it('goes on past failed enduser reviews from before the role was removed', async () => {
+    const b = await handoffBuild();
+    try {
+      const old = (id: string, head: string) => saveTask({ ...b.build(), id, title: 'Try it', mode: undefined, status: 'done', reviewOf: b.id, role: 'enduser', reviewHead: head, reviewVerdict: 'fail', summary: 'FAIL - stuck', findings: 'FAIL - stuck' }, b.env);
+      old('old-one', 'a'.repeat(40));
+      old('old-two', 'b'.repeat(40));
+      const head = b.handoff({ 'src/App.tsx': 'export {};\n' });
+      old('old-three', head);
+      b.look();
+      assert.equal(b.review()?.reviewHead, head);
+      const sent = b.inbox().join();
+      assert.match(sent, /Run \/no-mistakes now/);
+      assert.doesNotMatch(sent, /stuck/);
     } finally {
       b.end();
     }

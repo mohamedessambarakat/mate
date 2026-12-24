@@ -19,7 +19,7 @@ import { defaultBranch } from './projects.ts';
 import { syncProject } from './sync.ts';
 import { isActive } from './squad.ts';
 import { syncRemote } from './remote.ts';
-import { mutateTask, requireTask, type MergeRecord, type Task } from './tasks.ts';
+import { listTasks, mutateTask, requireTask, type MergeRecord, type Task } from './tasks.ts';
 
 export interface MergeOptions {
   /** The PR to merge; else the one the task recorded. */
@@ -103,7 +103,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run mate land ${id} to finish the cleanup.`);
   if (!t.mode || !t.branch) throw new Error(`${id} is not a build, so there is nothing to merge`);
   // New work the user asked for in a tab changes what the reviews had to check, so nothing lands before the lead has read it.
-  const said = readSaid([id, ...reviewsOf(t, env).map((r) => r.id)], env);
+  const said = readSaid([id, ...listTasks(env).filter((r) => r.reviewOf === id).map((r) => r.id)], env);
   if (said) throw new Error(`Not merging ${id}: you had not read this yet.\n${said}\nIf it changes what was asked, have it done and reviewed first; else run the merge again. Nothing was merged.`);
   const p = projectOf(t, env);
   const by = authority(t, p, opts, env);

@@ -64,6 +64,9 @@ export interface RemoteInfo {
   pending?: number;
 }
 
+export const RETIRED_REVIEW_ROLE = 'enduser';
+type LegacyPass = 'internal' | 'look' | 'ui';
+
 export interface Task {
   verification?: import('./evidence.ts').Verification;
   affectedReceipt?: import('./features.ts').AffectedReceipt;
@@ -101,7 +104,7 @@ export interface Task {
   /** A review: the checks its brief asks about, and what it answered (checks.ts). */
   asks?: string[];
   answers?: Record<string, import('./checks.ts').Answer>;
-  reviewVerdict?: 'internal' | 'look' | 'ui' | 'pass' | 'fail';
+  reviewVerdict?: 'pass' | 'fail' | LegacyPass;
   /** A failed review's report, kept from the moment it was made: a crashed, abandoned or malformed review has none. */
   findings?: string;
   /** Its findings went back to the crew member (overlap.ts). */

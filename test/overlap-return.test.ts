@@ -12,6 +12,11 @@ import { BRIEF } from './safety-fixture.ts';
 /** The environment in which no-mistakes says the last run of the build's branch was stopped with `head` as its own head. */
 const stoppedAt = (b: HandoffBuild, head: string): NodeJS.ProcessEnv => ({ ...b.env, FAKE_NM_RUN: `${b.branch}|`, FAKE_NM_RUN_STATUS: 'cancelled', FAKE_NM_OUTCOME: 'cancelled', FAKE_NM_HEAD: head });
 const headOf = (b: HandoffBuild): string => git(b.worktree, 'rev-parse', 'HEAD').trim();
+/** The lead asks a second role to look at the same commit. */
+const alsoSecurity = (b: HandoffBuild): void => {
+  const asked = cli(b.env, ['spawn', '--review', b.id, '--role', 'security'], '');
+  assert.equal(asked.code, 0, asked.err);
+};
 const contains = (b: HandoffBuild, commit: string): boolean => git(b.worktree, 'rev-list', 'HEAD').split('\n').includes(commit);
 
 describe('a fix that leaves out what the stopped run committed', () => {
@@ -88,11 +93,12 @@ describe('a review that fails while the pipeline runs', () => {
     try {
       const first = b.handoff({ 'src/App.tsx': 'export const a = 1;\n' });
       b.look();
+      alsoSecurity(b);
       b.inbox();
       b.verdict(b.review(), 'FAIL - total is a cent short');
       b.look();
-      assert.deepEqual(b.inbox(), [], 'the enduser review is still working');
-      b.verdict(b.review('enduser'), 'FAIL - the button does nothing');
+      assert.deepEqual(b.inbox(), [], 'the security review is still working');
+      b.verdict(b.review('security'), 'FAIL - the button does nothing');
       b.look();
       const sent = b.inbox();
       assert.equal(sent.length, 1);
@@ -106,7 +112,7 @@ describe('a review that fails while the pipeline runs', () => {
       reportStatus(b.id, 'done', 'fixed', {}, { ...run, FAKE_NM_RUN_STATUS: 'cancelled', FAKE_NM_OUTCOME: 'cancelled' });
       b.look();
       assert.match(b.inbox().join(), /Run \/no-mistakes now/);
-      assert.deepEqual(b.reviews().filter((r) => r.reviewHead === second).map((r) => r.role).sort(), ['enduser', 'reviewer']);
+      assert.deepEqual(b.reviews().filter((r) => r.reviewHead === second).map((r) => r.role), ['reviewer']);
       const brief = readFileSync(join(b.env.MATE_HOME as string, 'data', b.review()!.id, 'brief.md'), 'utf8');
       assert.match(brief, new RegExp(`Check what changed since then[\\s\\S]*diff .*${first} ${second}[\\s\\S]*total is a cent short`));
       assert.match(brief, /## Intent\nwrite the member output file/);
@@ -123,23 +129,25 @@ describe('a review that fails while the pipeline runs', () => {
       b.noRoom();
       b.handoff({ 'src/App.tsx': 'x\n' });
       b.look();
+      alsoSecurity(b);
       b.inbox();
       assert.deepEqual(b.reviews().map((r) => r.status), ['queued', 'queued']);
       mutateTask(b.review()!.id, () => ({ status: 'running' }), b.env); // a place freed for one of them
       b.verdict(b.review(), 'FAIL - wrong');
       b.look();
       assert.equal(b.inbox().length, 1);
-      assert.equal(b.review('enduser')?.status, 'closed');
+      assert.equal(b.review('security')?.status, 'closed');
 
       slow.handoff({ 'src/App.tsx': 'x\n' });
       slow.look();
+      alsoSecurity(slow);
       slow.inbox();
       slow.verdict(slow.review(), 'FAIL - wrong');
       slow.look();
       assert.deepEqual(slow.inbox(), []);
       slow.look(Date.now() + 301_000);
       assert.equal(slow.inbox().length, 1);
-      slow.verdict(slow.review('enduser'), 'FAIL - late');
+      slow.verdict(slow.review('security'), 'FAIL - late');
       slow.look();
       assert.match(slow.inbox().join(), /late/, 'a late failure still reaches the crew member');
     } finally {
@@ -178,8 +186,9 @@ describe('two failed review rounds', () => {
         b.inbox();
       };
       round('one');
+      alsoSecurity(b);
       b.verdict(b.review(), 'FAIL - a');
-      b.verdict(b.review('enduser'), 'FAIL - b');
+      b.verdict(b.review('security'), 'FAIL - b');
       b.look();
       assert.equal(b.inbox().length, 1, 'both roles of one commit are one round');
       round('two');
@@ -189,12 +198,11 @@ describe('two failed review rounds', () => {
       assert.equal(again.code, 0, `a crashed review is no round: ${again.err}`);
       await waitFor(b.review()!.id, b.env, ['running']);
       b.verdict(b.review(), 'FAIL - c');
-      b.verdict(b.review('enduser'), 'PASS - fine');
       b.look();
       assert.deepEqual(b.inbox(), [], 'the second failure goes to the user, not back');
       assert.match(cli(b.env, ['status', b.id]).out, /rounds: +2 failed review rounds of 2/);
 
-      for (const role of [[], ['--role', 'enduser']]) {
+      for (const role of [[], ['--role', 'security']]) {
         const refused = cli(b.env, ['spawn', '--review', b.id, ...role], 'check it');
         assert.notEqual(refused.code, 0);
         assert.match(refused.err, /2 review rounds of \S+ already failed.*ask how to go on.*--approved-round/);

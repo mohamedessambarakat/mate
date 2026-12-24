@@ -32,9 +32,9 @@ mate checks shop add --build <id> --kind test --says "Cart totals are rounded to
 
 Then tell the user the one line it prints after "Tell the user:", in your own words: what was added, and that "just this once" drops it.
 
-**Proof.** The builder runs a new check on the version the user corrected and on the fix. The independent reviewer repeats both and names both commits (for a browser check, the enduser reviewer). Code compares them with the recorded version, the reviewed commit and the build's own files. Until that is done the build cannot merge; after its merge the check is active for every build that changes something it covers.
+**Proof.** The builder runs a new check on the version the user corrected and on the fix. The independent reviewer repeats both and names both commits (a browser check in the running app). Code compares them with the recorded version, the reviewed commit and the build's own files. Until that is done the build cannot merge; after its merge the check is active for every build that changes something it covers.
 
-**What later builds pay.** A test or rule already in the project runs in its own suite or CI; the reviewer is asked only when a build changes that test, the test or lint setup, or when the project has no CI. A build that deletes or switches one off is refused. A browser check adds an enduser review and a question adds an answer to the code review, also for a build that is otherwise too small to need one. A check added while a build's reviews were under way holds from the next build on; `mate merge` says so.
+**What later builds pay.** A test or rule already in the project runs in its own suite or CI; the reviewer is asked only when a build changes that test, the test or lint setup, or when the project has no CI. A build that deletes or switches one off is refused. A browser check adds steps to follow and a question adds an answer to the code review, also for a build that is otherwise too small to need one. A check added while a build's reviews were under way holds from the next build on; `mate merge` says so.
 
 **Blocked on a check?** Read the reason. An unanswered one needs the review the message names. When the check itself is wrong or in the way, ask the user: only they drop one.
 

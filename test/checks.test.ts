@@ -99,7 +99,7 @@ describe('the user stays in control', () => {
     const b = s.build('one', { 'src/cart/total.js': WRONG });
     s.add({ ...CENTS, build: 'one' });
     const id = loadChecks('shop', s.env)[0]!.id;
-    b.review('', 'reviewer', 'FAIL - no test yet');
+    b.review('', 'FAIL - no test yet');
     assert.throws(() => b.merge(), /independent review/);
     const r = cli(s.env, ['checks', 'shop', 'drop', id, '--once']);
     assert.match(r.out, /Dropped .*No build has to pass it any more/);

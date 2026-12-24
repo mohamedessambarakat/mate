@@ -429,20 +429,20 @@ describe('direct-PR delivery, merge and cleanup', () => {
       writeFileSync(prFile, JSON.stringify(prState(head, { statusCheckRollup: [{ ...run, status: 'IN_PROGRESS' }] })));
       assert.deepEqual(prWakes(), [], 'CI still running wakes nobody');
       const review = idFrom(cli(env, ['spawn', '--review', id], 'Check the accepted change. MODE:hold').out);
-      const enduser = idFrom(cli(env, ['spawn', '--review', id, '--role', 'enduser'], 'Use the changed feature. MODE:hold').out);
+      const security = idFrom(cli(env, ['spawn', '--review', id, '--role', 'security'], 'Attack the changed feature. MODE:hold').out);
       const reviewTask = await waitFor(review, env, ['running']);
-      const enduserTask = await waitFor(enduser, env, ['running']);
+      const securityTask = await waitFor(security, env, ['running']);
       assert.equal(reviewTask?.reviewHead, head);
-      assert.equal(enduserTask?.reviewHead, head);
-      assert.notEqual(reviewTask?.cwd, enduserTask?.cwd);
+      assert.equal(securityTask?.reviewHead, head);
+      assert.notEqual(reviewTask?.cwd, securityTask?.cwd);
       assert.notEqual(reviewTask?.cwd, getTask(id, env)?.cwd);
       assert.equal(git(reviewTask!.cwd, 'rev-parse', 'HEAD').trim(), head);
-      assert.equal(git(enduserTask!.cwd, 'rev-parse', 'HEAD').trim(), head);
+      assert.equal(git(securityTask!.cwd, 'rev-parse', 'HEAD').trim(), head);
       const earlyMerge = cli(env, ['merge', id, '--approved', '--expected-head', head]);
       assert.notEqual(earlyMerge.code, 0);
       assert.match(earlyMerge.err, /pending|running|not green/i);
       releaseHeld(env);
-      for (const reviewer of [review, enduser]) {
+      for (const reviewer of [review, security]) {
         await waitFor(reviewer, env, ['done', 'failed']);
         const closed = cli(env, ['close', reviewer]);
         assert.equal(closed.code, 0, closed.err);

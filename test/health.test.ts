@@ -20,19 +20,21 @@ it('reports the checks, queues repairs and previews release checks safely', () =
     assert.notEqual(run('repair', 'bogus', 'cart').code, 0);
     assert.notEqual(run('revert', 'bogus').code, 0);
     startBacklog(env);
-    const id = 'survey-abc';
-    saveTask({ id, cwd: repo, title: 'Release verification', project: 'shop', role: 'enduser', agent: 'fake',
-      kind: 'survey', status: 'done', repo, worktree: null, branch: null, baseSha: 'abc',
-      createdAt: '2026-01-01', updatedAt: '2026-01-01', seen: true, runs: 1, followUps: [] }, env);
-    const folder = taskDataDir(id, env);
-    mkdirSync(folder, {recursive:true});
-    writeFileSync(join(folder,'report.md'), 'COVERAGE 1/2\nLATENCY cart 100 125\nCONFIRMED cart\nReproduced with a fake order');
-    assert.match(run().out, /COVERAGE 1\/2\ncart latency change 25.0%/);
-    assert.notEqual(run('repair', id, 'fake').code, 0);
-    assert.match(run('repair', id, 'cart').out, /Queued/);
-    assert.match(run('repair', id, 'cart').out, /Already recorded/);
+    for (const [role, id] of [['enduser', 'survey-old'], ['reviewer', 'survey-new']] as const) {
+      saveTask({ id, cwd: repo, title: 'Release verification', project: 'shop', role, agent: 'fake',
+        kind: 'survey', status: 'done', repo, worktree: null, branch: null, baseSha: 'abc',
+        createdAt: role === 'reviewer' ? '2026-01-02' : '2026-01-01', updatedAt: '2026-01-01', seen: true, runs: 1, followUps: [] }, env);
+      const folder = taskDataDir(id, env);
+      mkdirSync(folder, {recursive:true});
+      writeFileSync(join(folder,'report.md'), 'COVERAGE 1/2\nLATENCY cart 100 125\nCONFIRMED cart\nReproduced with a fake order');
+      assert.match(run().out, /COVERAGE 1\/2\ncart latency change 25.0%/);
+      assert.notEqual(run('repair', id, 'fake').code, 0);
+      assert.match(run('repair', id, 'cart').out, /Queued/);
+      assert.match(run('repair', id, 'cart').out, /Already recorded/);
+    }
     const preview = run('release', '--dry-run');
     assert.equal(preview.code, 0, preview.err);
     assert.match(preview.out, /FEATURE-MAP/);
+    assert.match(preview.out, /role reviewer/);
   } finally { cleanup(dir); }
 });

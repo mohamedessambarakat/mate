@@ -7,14 +7,13 @@ import { loadChecks, owedChecks, type Check } from '../src/checks.ts';
 import { acceptDone } from '../src/landing.ts';
 import { mergeTask } from '../src/merge.ts';
 import { briefFile, claimTaskDir, mutateTask, requireTask, saveTask, type Task } from '../src/tasks.ts';
-import { LOOK, saveScreenshot } from './review-fixture.ts';
 import { cleanup, cli, cloneOf, git, makeHome, makeRepo } from './helpers.ts';
 
 export const TEST = 'test/cart.test.js';
 export const WRONG = 'export const total = (cents) => cents / 100;\n';
 export const FIXED = 'export const total = (cents) => Math.round(cents) / 100;\n';
 export const GOOD_TEST = "import { it } from 'node:test';\nit('rounds the total', () => {});\n";
-const PASS = 'PASS - INTERNAL - ran it';
+const PASS = 'PASS - ran it';
 
 export function shop(t: { after(fn: () => void): void }, mode = 'local-only') {
   const { dir, env } = makeHome();
@@ -66,12 +65,11 @@ export function shop(t: { after(fn: () => void): void }, mode = 'local-only') {
       head: () => requireTask(id, env).localDoneHead as string,
       owed: () => owedChecks(requireTask(id, env), self.head(), env),
       /** A review of the current commit that reports `answers` after a pass, or the whole `note`. */
-      review(answers = '', role: 'reviewer' | 'enduser' = 'reviewer', note = `${role === 'enduser' ? 'PASS - used it' : PASS} ${answers}`): Task {
+      review(answers = '', note = `${PASS} ${answers}`): Task {
         const reviewId = `${id}-review-${++reviews}`;
-        const asks = self.owed().owed.filter((o) => o.role === role).map((o) => o.check.id);
+        const asks = self.owed().owed.map((o) => o.check.id);
         const at = new Date(Date.now() + reviews).toISOString();
-        const record = { id: reviewId, title: 'r', project: 'shop', agent: 'fake', role, cwd: worktree, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: at, updatedAt: at, runs: 1, followUps: [], seen: true, reviewOf: id, reviewHead: self.head(), ...(asks.length ? { asks } : {}) } as Task;
-        if (note === LOOK) saveScreenshot(env, reviewId);
+        const record = { id: reviewId, title: 'r', project: 'shop', agent: 'fake', role: 'reviewer', cwd: worktree, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: at, updatedAt: at, runs: 1, followUps: [], seen: true, reviewOf: id, reviewHead: self.head(), ...(asks.length ? { asks } : {}) } as Task;
         const patch = acceptDone(record, note, undefined, env);
         saveTask({ ...record, ...patch, status: 'closed', summary: note }, env);
         return requireTask(reviewId, env);

@@ -6,7 +6,7 @@ import { taskDir } from './paths.ts';
 import { run } from './proc.ts';
 import { defaultBranch } from './projects.ts';
 import { readStatus } from './status.ts';
-import type { Task } from './tasks.ts';
+import { RETIRED_REVIEW_ROLE, type Task } from './tasks.ts';
 
 /**
  * What `mate health` works out by itself from local task records and git history. Everything here is a reading, never a gate:
@@ -239,13 +239,15 @@ export function latencies(report: string, limit = SLOWDOWN_LIMIT): Latency[] {
   });
 }
 
-/** Hours from a task's start to its last done report: builds, and what checked them (reviews and enduser surveys). Waiting is in it; tokens and money are not. */
+export const isCheckingSurvey = (t: Task): boolean => t.kind === 'survey' && (t.role === 'reviewer' || t.role === RETIRED_REVIEW_ROLE);
+
+/** Hours from a task's start to its last done report: builds, and what checked them (reviews and release surveys). Waiting is in it; tokens and money are not. */
 export function timeSpent(tasks: Task[], env: NodeJS.ProcessEnv): { building: number; checking: number } {
   const spent = { building: 0, checking: 0 };
   for (const t of tasks) {
     const done = readStatus(t.id, env).filter((e) => e.state === 'done' && e.at !== null).at(-1)?.at;
     const from = Date.parse(t.createdAt) / 1000;
-    const checking = t.reviewOf || (t.kind === 'survey' && t.role === 'enduser');
+    const checking = t.reviewOf || isCheckingSurvey(t);
     if (!done || !(done > from) || (!checking && !t.mode)) continue;
     spent[checking ? 'checking' : 'building'] += (done - from) / 3600;
   }
