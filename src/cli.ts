@@ -750,7 +750,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           if (tests.length) out('Passed affected tests: ' + tests.join(', '));
         }
       }
-      out(reportStatus(env.MATE_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
+      const source = env.MATE_TASK || crew ? undefined : 'lead';
+      out(reportStatus(env.MATE_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined, source }, env));
       return 0;
     }
 

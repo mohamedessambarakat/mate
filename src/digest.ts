@@ -107,7 +107,7 @@ const SUPERVISION = [
   'SUPERVISION (Claude Code; the Stop hook owns the watcher):',
   '1. Drain first: mate wake drain. After handling every wake (and reconciling mate inbox), run the exact WAKE_ACK_REQUIRED command it printed; until then the wakes stay queued.',
   '2. Every turn end while work is open arms one zero-token watcher through the Stop hook. Never start it yourself and never poll in a loop.',
-  '3. A Stop hook wake (signal:, stale:, check:, heartbeat, recovery:) means: run mate wake drain first, then handle it. stale: means a crew member stopped responding: follow the recovery rules below.',
+  '3. A Stop hook wake (signal:, stale:, check:, heartbeat, recovery:) means: run mate wake drain first, then handle it. If a stale wake says a crew member never got past startup, check its tab for a prompt or error. For a crew member that stopped responding, follow the recovery rules below.',
   '4. One "mate watcher auto-arm FAILED" notice means the mechanism is broken: drain, look at why (mate watch in a shell), and do not turn it into a manual re-arm loop.',
   '5. Waiting on the watcher is silent: no idle progress messages.',
 ].join('\n');

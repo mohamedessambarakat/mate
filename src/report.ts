@@ -83,11 +83,12 @@ export function eventsThisTurn(t: Task, env: NodeJS.ProcessEnv): StatusEvent[] {
  * `mate report <state> <text>`, run by a crew member: append one status line and apply it. A done goes through the Definition
  * of done gate first and is refused (nothing appended) with the reason, which the crew member reads and fixes.
  */
-export function reportStatus(id: string, state: string, text: string, opts: { key?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
+export function reportStatus(id: string, state: string, text: string, opts: { key?: string; source?: 'lead' } = {}, env: NodeJS.ProcessEnv = process.env): string {
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
   if (t.remote) throw new Error(`${id} runs on ${t.machine}: it reports there (its own mate report), and this machine reads the report from it`);
-  const line = formatStatusLine(state, text, { key: opts.key });
+  const source = opts.source ?? (state === 'note' || state === 'resolved' ? 'crew' : undefined);
+  const line = formatStatusLine(state, text, { key: opts.key, source });
   const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env), env) : {};
   appendStatus(id, line, env);
   const lineNo = readStatus(id, env).at(-1)?.line ?? 0;

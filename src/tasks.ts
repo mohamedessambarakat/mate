@@ -163,6 +163,7 @@ export interface Task {
   pid?: number | null;
   /** When the crew member's tab was last opened. */
   startedAt?: string | null;
+  statusLineAtLaunch?: number;
   /** Claude Code crew members: the session id, resumed when a follow-up reopens the tab once the session has started. */
   sessionId?: string | null;
   /** An interactive session (Claude Code, or an `interactive` template) is running or ran for this task: it stays open after reporting. */

@@ -5,9 +5,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, it, mock } from 'node:test';
 import { sessionDigest } from '../src/digest.ts';
+import { UNSAID, USER_NOTE } from '../src/said.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
 import { mateHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
-import { beat, claimTaskDir, mutateTask, saveTask, type Task } from '../src/tasks.ts';
+import { beat, claimTaskDir, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { ackWakes, appendWake, drainWakes, latestPerKey, queuePath, readQueue, takeRecovery } from '../src/wakes.ts';
 import { declaredWait, registerCheck, scan, supervisionNeed, watchCycle, watcherHealthy } from '../src/watch.ts';
@@ -263,6 +264,179 @@ describe('session lock', () => {
 });
 
 describe('watcher classification', () => {
+  for (const agent of ['claude', 'codex']) {
+    const startupHome = () => {
+      const { dir, env: base } = makeHome();
+      const env = fast(base);
+      const win = process.platform === 'win32';
+      const shim = join(dir, win ? `${agent}.cmd` : agent);
+      const prompt = "console.log('Waiting for startup confirmation'); setTimeout(() => {}, 60000)";
+      const args = `"${process.execPath}" -e "${prompt}"`;
+      writeFileSync(shim, win ? `@echo off\r\n${args}\r\n` : `#!/bin/sh\nexec ${args}\n`, { mode: 0o755 });
+      writeFileSync(join(env.MATE_HOME!, 'config', 'config.json'), JSON.stringify({
+        agents: { [agent]: { member: [shim, '{prompt}'] } }, memberMb: 0, reserveMb: 0,
+      }));
+      const ids: string[] = [];
+      const launched = async (id: string, runs: number) => {
+        for (const end = Date.now() + 10_000; Date.now() < end;) {
+          const task = getTask(id, env);
+          if (task?.runs === runs && task.sessionStarted && task.pid) return task;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.fail(`Run ${runs} did not launch: ${getTask(id, env)?.summary ?? id}`);
+      };
+      const startTurn = (id: string) => {
+        const hook = cli({ ...env, MATE_TASK: id }, ['_hook', 'prompt'], '{}');
+        assert.equal(hook.code, 0, hook.err);
+        assert.ok(getTask(id, env)?.turnStartedAt);
+      };
+      const status = (...args: string[]) => {
+        const result = cli(env, ['status', ...args]);
+        assert.equal(result.code, 0, result.err);
+        return result.out;
+      };
+      const launch = (title: string) => {
+        const id = idFrom(cli(env, ['spawn', '--scratch', '--agent', agent], `Title: ${title}`).out);
+        ids.push(id);
+        return launched(id, 1);
+      };
+      const close = () => {
+        for (const id of ids) cli(env, ['close', id, '--force']);
+        cleanup(dir);
+      };
+      return { env, launch, launched, startTurn, status, close };
+    };
+
+    it(`flags ${agent} once at startup and clears the flag when the first turn begins`, async () => {
+      const { env, launch, startTurn, status, close } = startupHome();
+      try {
+        const normal = await launch('Normal start');
+        startTurn(normal.id);
+        const held = await launch('Waiting at startup');
+        assert.deepEqual(scan(env, Date.parse(held.startedAt!) + 179_999), []);
+        assert.match(status(held.id), /  running  /);
+
+        const started = Date.now() - 180_000;
+        mutateTask(held.id, () => ({ startedAt: new Date(started).toISOString() }), env);
+        const wakes = scan(env, started + 180_000);
+        assert.deepEqual(wakes.map(({ kind, key }) => [kind, key]), [['stale', `task:${held.id}`]]);
+        assert.match(wakes[0]!.reason, /never got past startup/);
+        assert.equal(readQueue(env).rows.length, 1);
+        assert.equal(readQueue(env).rows[0]?.reason, wakes[0]!.reason);
+        assert.match(status(), new RegExp(`${held.id} .*stuck at startup`));
+        assert.match(status(held.id), /  stuck at startup  /);
+        assert.match(status(normal.id), /  running  /);
+
+        assert.deepEqual(scan(env, Date.now() + 600_000), []);
+        startTurn(held.id);
+        assert.match(status(held.id), /  running  /);
+        assert.doesNotMatch(status(), /stuck at startup/);
+        assert.deepEqual(scan(env), []);
+        assert.equal(readQueue(env).rows.length, 1);
+      } finally {
+        close();
+      }
+    });
+
+    it(`uses ${agent} reports as proof of startup and keeps ordinary stall detection`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const task = await launch('Hookless start');
+        mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        const report = (state: string) => {
+          const result = cli({ ...env, MATE_TASK: task.id }, ['report', state, 'Running tests']);
+          assert.equal(result.code, 0, result.err);
+        };
+        report('working');
+        assert.ok(!getTask(task.id, env)?.turnStartedAt);
+        assert.match(status(task.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+        report('paused');
+        assert.match(scan(env, Date.now() + 14_500_000)[0]?.reason ?? '', /paused .*waiting on Running tests/);
+        report('working');
+        assert.match(scan(env, Date.now() + 3_601_000)[0]?.reason ?? '', /stopped responding: no progress/);
+      } finally {
+        close();
+      }
+    });
+
+    it(`counts hookless ${agent} notes and resolutions as startup proof only when the crew member reports them`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const note = await launch('Crew note');
+        const resolved = await launch('Crew resolution');
+        const waiting = await launch('Mate entries only');
+        for (const task of [note, resolved, waiting]) {
+          mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        }
+        const send = cli(env, ['send', waiting.id, '--resolve-key', 'answer', 'Continue when ready']);
+        assert.equal(send.code, 0, send.err);
+        appendStatus(waiting.id, formatStatusLine('note', 'merged by mate (user): merge at 0123456789ab'), env);
+        appendStatus(waiting.id, formatStatusLine('note', UNSAID, { key: USER_NOTE }), env);
+        const noteResult = cli({ ...env, MATE_TASK: note.id }, ['report', 'note', 'Inspected the brief']);
+        assert.equal(noteResult.code, 0, noteResult.err);
+        const resolvedResult = cli({ ...env, MATE_TASK: resolved.id }, ['report', 'resolved', '--key', 'answer', 'answered by mate: Continue when ready']);
+        assert.equal(resolvedResult.code, 0, resolvedResult.err);
+        assert.match(status(note.id), /  running  /);
+        assert.match(status(resolved.id), /  running  /);
+        assert.match(status(waiting.id), /  stuck at startup  /);
+        assert.deepEqual(scan(env).map(({ key }) => key), [`task:${waiting.id}`]);
+      } finally {
+        close();
+      }
+    });
+
+    it(`keeps a held ${agent} flagged when the lead reports on its behalf`, async () => {
+      const { env, launch, status, close } = startupHome();
+      try {
+        const held = await launch('Waiting while the lead reports');
+        mutateTask(held.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        for (const state of ['note', 'working']) {
+          const result = cli(env, ['report', state, '--task', held.id, 'Lead checked the tab']);
+          assert.equal(result.code, 0, result.err);
+          assert.match(status(held.id), /  stuck at startup  /);
+        }
+        assert.match(status(), new RegExp(`${held.id} .*stuck at startup`));
+        const wakes = scan(env);
+        assert.equal(wakes.length, 1);
+        assert.equal(wakes[0]?.key, `task:${held.id}`);
+        assert.match(wakes[0]?.reason ?? '', /never got past startup/);
+        const crew = cli(env, ['report', 'note', '--task', held.id, 'Read the brief'], undefined, held.cwd);
+        assert.equal(crew.code, 0, crew.err);
+        assert.match(status(held.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+      } finally {
+        close();
+      }
+    });
+
+    it(`checks a relaunched ${agent} from its new startup and still checks later stalls`, async () => {
+      const { env, launch, launched, startTurn, status, close } = startupHome();
+      try {
+        const task = await launch('Relaunch');
+        startTurn(task.id);
+        mutateTask(task.id, () => ({ turnStartedAt: new Date(Date.now() - 600_000).toISOString() }), env);
+        const report = cli({ ...env, MATE_TASK: task.id }, ['report', 'note', 'Old run made progress']);
+        assert.equal(report.code, 0, report.err);
+        const exit = cli(env, ['control', task.id, 'exit']);
+        assert.equal(exit.code, 0, exit.err);
+        const command = cli(env, ['control', task.id, 'relaunch', '--note', 'Carry on']);
+        assert.equal(command.code, 0, command.err);
+        await launched(task.id, 2);
+        assert.deepEqual(scan(env), []);
+        mutateTask(task.id, () => ({ startedAt: new Date(Date.now() - 180_000).toISOString() }), env);
+        assert.match(scan(env)[0]?.reason ?? '', /never got past startup/);
+        assert.match(status(task.id), /  stuck at startup  /);
+        assert.match(scan(env, Date.now() + 3_601_000)[0]?.reason ?? '', /stopped responding: no progress/);
+        startTurn(task.id);
+        assert.match(status(task.id), /  running  /);
+        assert.deepEqual(scan(env), []);
+      } finally {
+        close();
+      }
+    });
+  }
+
   it('a finished turn mate has not read wakes it once, as a queued signal', async () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
