@@ -150,9 +150,7 @@ export function codexTemplate(template: string[], o: { profile: string; cwd?: st
   const own = rest.filter((a) => a !== 'exec' && a !== 'e');
   const prompt = own.filter((a) => a.includes('{prompt}'));
   const flags = own.filter((a) => !a.includes('{prompt}'));
-  const kept = o.resume
-    ? flags.filter((a, i) => a !== '--add-dir' && flags[i - 1] !== '--add-dir' && !a.startsWith('--add-dir=')).flatMap((a) => (a === '--approve-for-me' ? APPROVE_FOR_ME : [a]))
-    : flags;
+  const kept = o.resume ? resumeFlags(flags) : flags;
   return [
     cmd,
     ...(o.resume ? ['resume', o.resume] : []),
@@ -170,6 +168,26 @@ export function codexTemplate(template: string[], o: { profile: string; cwd?: st
 
 /** What `--approve-for-me` stands for, as separate flags (no quoting, for the Windows shim). */
 const APPROVE_FOR_ME = ['--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=auto_review'];
+
+/**
+ * The template's flags for `codex resume`. Folders the template adds (`--add-dir`, a writable_roots override) are left out: the
+ * session saved them, and either flag would stop the resume or replace the saved list.
+ */
+function resumeFlags(flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i] as string;
+    const config = a === '-c' || a === '--config' ? flags[i + 1] : /^(?:--config=|-c=?)(.+)$/.exec(a)?.[1];
+    if (a === '--add-dir' || (config !== undefined && /^\s*sandbox_workspace_write\.writable_roots\s*=/.test(config))) {
+      if (a === '--add-dir' || a === '-c' || a === '--config') i++;
+    } else if (config !== undefined && /^\s*sandbox_workspace_write\s*=.*\bwritable_roots\b/s.test(config)) {
+      throw new Error('Codex cannot resume with writable_roots inside a sandbox_workspace_write={...} table: in config.json, give it its own -c sandbox_workspace_write.writable_roots=[...] flag, then relaunch');
+    } else if (!a.startsWith('--add-dir=')) {
+      out.push(...(a === '--approve-for-me' ? APPROVE_FOR_ME : [a]));
+    }
+  }
+  return out;
+}
 
 const plainWord = (v: string, what: string): string => {
   if (!/^[A-Za-z0-9._-]+$/.test(v)) throw new Error(`Codex ${what} "${v}" must be letters, digits, dot, dash or underscore`);

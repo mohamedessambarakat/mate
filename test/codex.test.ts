@@ -46,6 +46,17 @@ describe('Codex profiles', () => {
     assert.deepEqual(codexTemplate(template, { ...o, resume: 'abc' }), ['codex', 'resume', 'abc', '-p', 'mate-1-x', '-C', '/w', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request', '-c', 'approvals_reviewer=auto_review', '--search', '{prompt}']);
   });
 
+  it('leave a writable_roots override out of a resumed session, which restores the first folders, or stop when it cannot be taken out', () => {
+    const roots = 'sandbox_workspace_write.writable_roots=["/custom"]';
+    const network = 'sandbox_workspace_write.network_access=true';
+    for (const override of [['-c', roots], ['--config', roots], [`--config=${roots}`], [`-c${roots}`]]) {
+      const template = ['codex', ...override, '-c', network, '{prompt}'];
+      assert.deepEqual(codexTemplate(template, { profile: 'p' }), ['codex', '-p', 'p', ...override, '-c', network, '{prompt}']);
+      assert.deepEqual(codexTemplate(template, { profile: 'p', resume: 'abc' }), ['codex', 'resume', 'abc', '-p', 'p', '-c', network, '{prompt}'], override.join(' '));
+    }
+    assert.throws(() => codexTemplate(['codex', '-c', 'sandbox_workspace_write={writable_roots=["/custom"]}', '{prompt}'], { profile: 'p', resume: 'abc' }), /sandbox_workspace_write\.writable_roots=.*then relaunch/);
+  });
+
   it("keeps the hook approvals Codex saves in a profile when mate rewrites it", () => {
     const { dir, env } = makeHome();
     try {
