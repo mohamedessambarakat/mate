@@ -71,6 +71,20 @@ describe('choosing what may merge without asking', () => {
 });
 
 describe('a merge on a pre-approval', () => {
+  it('unknown deployment posture never authorizes an unattended merge', async () => {
+    const { p, id, head } = await ready('direct-PR', false);
+    try {
+      reviewed(p.env, id);
+      assert.match(merge(p, id, {}).err, /whether merging repo deploys to production is not stated/);
+      nothingMerged(p, id);
+      writeFileSync(p.prFile, openPr(head));
+      assert.match(prWatch(id, p.env).line, /ready for the user's "merge it"/);
+      configure(p, '--no-merge-deploys');
+      assert.equal(merge(p, id, {}).code, 0);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
   it('asks for a dependency change until dependencies are pre-approved, then merges and records which approval it used', async () => {
     const { p, id } = await ready('direct-PR');
     try {
@@ -84,7 +98,7 @@ describe('a merge on a pre-approval', () => {
       const r = merge(p, id, change);
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /authority: yolo, pre-approved: dependencies\)/);
-      assert.match(r.out, /note: nobody said whether merging repo deploys to production/);
+      assert.doesNotMatch(r.out, /nobody said/);
       const t = getTask(id, p.env)!;
       assert.deepEqual([t.merge?.authority, t.merge?.preApproved], ['yolo', ['dependencies']], 'only the one it needed');
     } finally {
@@ -118,6 +132,7 @@ describe('a merge on a pre-approval', () => {
     try {
       const repo = makeRepo(join(dir, 'r'));
       assert.equal(cli(env, ['add', repo, '--name', 'r', '--mode', 'local-only']).code, 0);
+      assert.equal(cli(env, ['add', repo, '--name', 'r', '--no-merge-deploys']).code, 0);
       const clone = loadProjects(env)[0]!.path;
       git(clone, 'checkout', '-q', '-b', 'ci/x');
       writeFileSync(join(clone, 'Dockerfile'), 'FROM scratch\n');
@@ -142,7 +157,7 @@ describe('a merge on a pre-approval', () => {
 });
 
 describe('with everything pre-approved, these still stop', () => {
-  for (const away of [false, true]) it(`red or missing checks, no review, no evidence, irreversible work, secrets, waivers, risky paths and risk-routed builds${away ? ', while the user is away too' : ''}`, async () => {
+  for (const away of [false, true]) it(`red or missing checks, no evidence, irreversible work, secrets, waivers, risky paths and risk-routed builds${away ? ', while the user is away too' : ''}`, async () => {
     const { p, id, head } = await ready('direct-PR');
     try {
       configure(p, ...EVERYTHING);
@@ -154,7 +169,6 @@ describe('with everything pre-approved, these still stop', () => {
       };
       if (away) enterAway('afk', null, {}, p.env);
       const waiver = away ? /needs them present/ : /needs a current, explicit instruction/;
-      stops(/Missing or unsuccessful independent review/);
       reviewed(p.env, id);
       const accepted = requireTask(id, p.env);
       saveTask({ ...accepted, verification: undefined }, p.env);

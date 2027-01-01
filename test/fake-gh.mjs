@@ -2,6 +2,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
+if (process.env.FAKE_GH_DELAY_MS) await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_GH_DELAY_MS)));
 const args = process.argv.slice(2);
 const entry = { cwd: process.cwd(), args };
 const bodyAt = args.indexOf('--body-file');

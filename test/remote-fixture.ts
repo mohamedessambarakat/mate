@@ -66,7 +66,7 @@ export function world(opts: { project?: boolean; mode?: string; satSha?: string;
     ...opts.env,
   };
   if (opts.project !== false) {
-    const added = cli(env, ['add', source, '--name', 'repo', '--mode', opts.mode ?? 'direct-PR', ...(opts.mode && opts.mode !== 'direct-PR' ? [] : ['--machine', 'fake-mac'])]);
+    const added = cli(env, ['add', source, '--name', 'repo', '--mode', opts.mode ?? 'direct-PR', '--no-merge-deploys', ...(opts.mode && opts.mode !== 'direct-PR' ? [] : ['--machine', 'fake-mac'])]);
     assert.equal(added.code, 0, added.err);
   }
   return { dir, env, macHome, satHome: join(macHome, '.mate'), bare, source, prFile, hcLog, down, satelliteEnv, repo, clone: cloneOf(env, 'repo') };

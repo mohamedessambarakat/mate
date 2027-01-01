@@ -1,5 +1,4 @@
 import { reportStatus } from '../src/report.ts';
-import { assertReviewed } from '../src/reviews.ts';
 import { reviewed } from './review-fixture.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -15,7 +14,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
     for (const more of [{}, { FAKE_NM_RUN_MODE: 'table' }, monitoring, { FAKE_NM_STEP_CI: 'skipped' }, { FAKE_NM_OUTCOME: 'checks-passed' }, { FAKE_NM_RUN_MODE: 'table', FAKE_NM_ID_MISMATCH: '1' }]) {
       const { p, id, head } = await ready();
       try {
-        reviewed(p.env, id);
+        reviewed(p.env, id, false); // record evidence without creating a reviewer
         const r = merge(p, id, { FAKE_NM_RUN: RUN, ...more });
         assert.equal(r.code, 0, `${JSON.stringify(more)}: ${r.err}`);
         assert.match(r.out, /no-mistakes: review passed for head /);
@@ -42,29 +41,33 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
     }
   });
 
-  it('direct-PR yolo requires independent review even on green CI', async () => {
+  it('direct-PR yolo accepts green CI and evidence without a routine independent review', async () => {
     const { p, id } = await ready('direct-PR');
     try {
-      assert.match(merge(p, id, {}).err, /independent review/);
-      const build = getTask(id, p.env)!;
-      const head = build.prHead!;
-      const gate = (paths: string[], more = {}) => () => assertReviewed({ ...build, ...more }, head, p.env, paths);
-      for (const paths of [[], ['docs/a.md', 'src/a.ts'], ['docs/FEATURE-MAP.md'], ['prompts/a.md'], ['docs/a.html']]) assert.throws(gate(paths), /independent review/, String(paths));
-      assert.throws(gate(['docs/a.md'], { risk: 'high' }), /independent review/);
-      // Past the review gate, documentation still needs its evidence.
-      assert.throws(gate(['docs/a.md', 'README.md']), (e: Error) => !/independent review/.test(e.message));
-      reviewed(p.env, id);
-      assert.throws(() => assertReviewed(build, 'a'.repeat(40), p.env, []), /independent review/);
-      assert.equal(assertReviewed(build, head, p.env, ['src/View.tsx']).length, 1, 'one passing review is enough for an interface file');
-      const subject = { project: build.project, cwd: build.cwd, reviewOf: id, reviewHead: head };
-      seed(p.env, 'second-review', { ...subject, role: 'reviewer' });
-      reportStatus('second-review', 'done', 'FAIL - stale total', {}, p.env);
-      for (const paths of [[], ['docs/a.md']]) assert.throws(gate(paths), /independent review/, 'a failed review counts for documentation too');
-      reportStatus('second-review', 'done', 'PASS - confirmed total', {}, p.env);
+      reviewed(p.env, id, false);
       const r = merge(p, id, {});
       assert.equal(r.code, 0, r.err);
       assert.doesNotMatch(r.out, /no-mistakes:/);
       assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  for (const role of ['reviewer', 'security']) it(`an explicitly requested ${role} review still gates the accepted direct-PR head`, async () => {
+    const { p, id } = await ready('direct-PR');
+    try {
+      reviewed(p.env, id, false);
+      const build = getTask(id, p.env)!;
+      const head = build.prHead!;
+      const subject = { project: build.project, cwd: build.cwd, reviewOf: id, reviewHead: head };
+      seed(p.env, 'second-review', { ...subject, role });
+      reportStatus('second-review', 'done', 'FAIL - stale total', {}, p.env);
+      assert.match(merge(p, id, {}).err, role === 'reviewer' ? /independent review/ : /requested security review/);
+      nothingMerged(p, id);
+      reportStatus('second-review', 'done', 'PASS - confirmed total', {}, p.env);
+      const r = merge(p, id, {});
+      assert.equal(r.code, 0, r.err);
     } finally {
       cleanup(p.dir);
     }

@@ -6,7 +6,7 @@ import { addCheck } from '../src/check-commands.ts';
 import { loadChecks } from '../src/checks.ts';
 import { writeJsonAtomic } from '../src/fsx.ts';
 import { cli, cloneOf, git } from './helpers.ts';
-import { handoffBuild } from './overlap-fixture.ts';
+import { handoffBuild, requestedReviewBuild } from './overlap-fixture.ts';
 
 const PASS = 'PASS - ran it';
 const add = (env: NodeJS.ProcessEnv, more: object = {}): string => {
@@ -113,7 +113,7 @@ describe('checks in a no-mistakes build, whose reviews start by themselves', () 
   });
 
   it('checks added while a review runs start no other review, however many there are, and the merge says they were not asked', async () => {
-    const b = await handoffBuild();
+    const b = await requestedReviewBuild();
     try {
       const head = b.handoff({ 'a.txt': 'hi\n' });
       b.look();

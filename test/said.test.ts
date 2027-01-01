@@ -159,7 +159,7 @@ it('a no-mistakes handoff waits for the lead to read what the user typed, and it
     assert.deepEqual([b.reviews().length, pendingMessages(b.id, b.env).length], [0, 0]);
     assert.match(cli(b.env, ['send', b.id, '--validate']).err, /Not started: you had not read this yet[\s\S]*dark mode/);
     b.look();
-    assert.equal(b.reviews().length, 1);
+    assert.equal(b.reviews().length, 0, "reading the user note resumes validation, not a second reviewer");
     assert.match(b.inbox().join(), /Run \/no-mistakes now/);
   } finally {
     b.end();

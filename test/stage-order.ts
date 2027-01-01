@@ -7,7 +7,7 @@
  * The lead does what is still undone when it is woken, so the same script shows an older mate too: copy this file and
  * overlap-fixture.ts into a checkout of it.
  */
-import { handoffBuild } from './overlap-fixture.ts';
+import { requestedReviewBuild as handoffBuild } from './overlap-fixture.ts';
 import { cli } from './helpers.ts';
 
 /** Assumed minutes per stage: only the order and the overlap come from mate. */

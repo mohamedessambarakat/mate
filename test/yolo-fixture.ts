@@ -13,8 +13,8 @@ export const URL = 'https://github.com/example/repo/pull/7';
 export const RUN = `${BRANCH}|${URL}`;
 
 /** A yolo no-mistakes project with an accepted done. Merges run with `run` (the fake's environment) on top of it. */
-export async function ready(mode = 'no-mistakes') {
-  const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode);
+export async function ready(mode = 'no-mistakes', productionKnown = true) {
+  const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode, productionKnown);
   writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
   const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], mode === 'no-mistakes' ? NM : BRIEF).out);
   const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);

@@ -62,7 +62,7 @@ it('selects affected and adjacent tests across commits and untracked files and e
     assert.deepEqual(affectedTests(cwd), ['faq.test.js']);
     assert.throws(() => runAffectedTests(cwd, base, env), /crew/);
     claimTaskDir('build', env);
-    saveTask({ id: 'build', mode: 'direct-PR', cwd, worktree: cwd, baseSha: base } as Task, env);
+    saveTask({ id: 'build', mode: 'direct-PR', cwd, worktree: cwd, baseSha: base, status: 'running', title: 'Build', project: 'repo', agent: 'fake', repo: null, branch: null, updatedAt: new Date().toISOString(), createdAt: new Date().toISOString(), runs: 1, followUps: [], seen: true } as Task, env);
     const source = 'import {runAffectedTests} from ' + JSON.stringify(new URL('../src/features.ts', import.meta.url).href) +
       '; console.log(runAffectedTests(process.cwd(), ' + JSON.stringify(base) + '))';
     const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd, env: { ...env, MATE_TASK: 'build' }, encoding: 'utf8' });
@@ -187,7 +187,7 @@ it('reuses a preflight pass for done only at the same clean commit', () => {
     git(cwd, 'add', '.');
     git(cwd, 'commit', '-qm', 'cart');
     claimTaskDir('build', env);
-    saveTask({ id: 'build', mode: 'direct-PR', cwd, worktree: cwd, baseSha: start } as Task, env);
+    saveTask({ id: 'build', mode: 'direct-PR', cwd, worktree: cwd, baseSha: start, status: 'running', title: 'Build', project: 'repo', agent: 'fake', repo: null, branch: null, updatedAt: new Date().toISOString(), createdAt: new Date().toISOString(), runs: 1, followUps: [], seen: true } as Task, env);
     const crew = { ...env, MATE_TASK: 'build' };
     const done = () => cli(crew, ['report', 'done', 'PR https://github.com/example/shop/pull/1'], '', cwd).out;
     assert.equal(cli(crew, ['preflight'], '', cwd).code, 0);

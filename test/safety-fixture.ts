@@ -10,7 +10,7 @@ export function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = 
 }
 
 /** A direct-PR project whose origin is github.com/example/repo (really a local bare repo), with the fake gh answering from `prFile`. */
-export function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
+export function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR', productionKnown = true) {
   const { dir, env: base } = makeHome();
   const gh = fakeGhEnv(dir);
   const prFile = join(dir, 'pr.json');
@@ -18,7 +18,7 @@ export function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   const bare = addOrigin(dir, repo);
   const env: NodeJS.ProcessEnv = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50', ...extra };
   const source = githubSource(bare);
-  assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
+  assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', mode, '--yolo', ...(productionKnown ? ['--no-merge-deploys'] : [])]).code, 0);
   return { dir, env, prFile, bare, source, clone: cloneOf(env, 'repo') };
 }
 

@@ -21,7 +21,7 @@ export function reviewedLocal(t: Task, env: NodeJS.ProcessEnv, seedReview = true
   mkdirSync(dirname(brief), { recursive: true });
   writeFileSync(brief, 'Check output');
   const now = new Date().toISOString();
-  saveTask({ ...t, createdAt: now, updatedAt: now }, env);
+  saveTask({ ...t, title: t.title ?? t.id, agent: t.agent ?? 'fake', cwd: t.cwd ?? t.repo ?? '.', worktree: t.worktree ?? null, baseSha: t.baseSha ?? null, status: t.status ?? 'done', runs: t.runs ?? 1, followUps: t.followUps ?? [], seen: t.seen ?? true, createdAt: now, updatedAt: now }, env);
   reviewed(env, t.id, seedReview);
   return t;
 }

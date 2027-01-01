@@ -121,8 +121,7 @@ describe('remote crew members: review fixes', () => {
       assert.deepEqual(hcCalls(w), [], 'no command about a local task asked the machine anything');
       cli(w.env, ['status', id]);
       const asked = hcCalls(w) as unknown as { timeout: number }[];
-      assert.ok(asked.length >= 1, 'a remote task is asked about');
-      assert.ok(asked.every((c) => c.timeout <= 8), `every call of a sync is short: ${asked.map((c) => c.timeout).join(', ')}`);
+      assert.deepEqual(asked, [], 'status observes the last snapshot without contacting the remote machine');
       // wait's loop: a second sync within 15 s is skipped.
       writeFileSync(w.hcLog, '');
       const throttled = (remote as unknown as { syncRemoteThrottled: (env: NodeJS.ProcessEnv, minMs: number, now: number) => unknown }).syncRemoteThrottled;

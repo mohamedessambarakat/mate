@@ -110,7 +110,6 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const by = authority(t, p, opts, env);
   const out: string[] = [];
   const showPictures = (line?: string) => { if (line) (announce ?? ((text) => out.push(text)))(line); };
-  if (by === 'yolo' && p.mergeDeploys === undefined) out.push(`note: nobody said whether merging ${p.name} deploys to production, so mate did not ask about it. Ask the user once, then: mate add ${p.source} --name ${p.name} --merge-deploys (or --no-merge-deploys)`);
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
     if (by === 'user' && t.localDoneHead && (!opts.expectedHead || opts.expectedHead !== t.localDoneHead)) throw new Error('Local approval requires --expected-head matching the accepted local revision.');

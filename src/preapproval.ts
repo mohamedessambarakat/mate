@@ -12,8 +12,9 @@ export function standingApprovals(p: Pick<Project, 'yolo' | 'preApproved'> | und
 }
 export const projectApprovals = (name: string, env: NodeJS.ProcessEnv): PreApproval[] => standingApprovals(loadProjects(env).find((p) => p.name === name));
 
-/** Why a self-merge of a project whose merges deploy to production waits for the user, or null. */
+/** Unknown deployment posture is not permission; ask once before any unattended merge. */
 export function productionRefusal(p: Project, id: string): string | null {
+  if (p.mergeDeploys === undefined) return `not merging ${id} on my own: whether merging ${p.name} deploys to production is not stated. Set --merge-deploys or --no-merge-deploys with mate add, or explicitly approve this merge. Nothing was merged.`;
   if (!p.mergeDeploys || standingApprovals(p).includes('production')) return null;
   return `not merging ${id} on my own: merging ${p.name} deploys to production, so it waits for the user's yes; then run mate merge ${id} --approved --expected-head <sha>. Nothing was merged.`;
 }
@@ -29,7 +30,7 @@ export function mergeChoices(p: Project): string[] {
     ...(asks.length ? [`asks you before merging: ${asks.join(', ')}`] : []),
     `production: ${
       p.mergeDeploys === undefined
-        ? 'not stated whether a merge deploys, so mate does not ask about it (--merge-deploys or --no-merge-deploys)'
+        ? 'not stated whether a merge deploys; unattended merges wait (--merge-deploys or --no-merge-deploys)'
         : !p.mergeDeploys
           ? 'a merge does not deploy (as you stated)'
           : yes.includes('production')

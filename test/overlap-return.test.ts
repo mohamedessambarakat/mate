@@ -6,7 +6,7 @@ import { handoffHead } from '../src/landing.ts';
 import { reportStatus } from '../src/report.ts';
 import { mutateTask, saveTask } from '../src/tasks.ts';
 import { cli, git, waitFor } from './helpers.ts';
-import { handoffBuild, type HandoffBuild } from './overlap-fixture.ts';
+import { requestedReviewBuild as handoffBuild, type HandoffBuild } from './overlap-fixture.ts';
 import { BRIEF } from './safety-fixture.ts';
 
 /** The environment in which no-mistakes says the last run of the build's branch was stopped with `head` as its own head. */

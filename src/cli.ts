@@ -67,8 +67,9 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them;
                                                     --pre-approve: kinds mate merges without asking you, none by default; the flags given replace the
                                                     old list and --pre-approve "" clears it. It also holds while you are away (/afk). Failed checks, missing
-                                                    review or evidence, secrets, waivers, irreversible work and risky paths still stop;
+                                                    requested review or evidence, secrets, waivers, irreversible work and risky paths still stop;
                                                     --merge-deploys: a merge deploys to production, so every merge asks unless "production" is pre-approved;
+                                                    without either deployment flag, unattended merges wait;
                                                     --release-check: start a release survey after that many merges; --slowdown-limit: when its
                                                     latency change counts, 20 by default; 0 clears either)
   mate projects                                    list registered projects
@@ -110,7 +111,7 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate timing outcome <id> clean|unknown|reopened|rollback|user-fix
                                                     record a confirmed post-merge outcome or leave it unknown
   mate timing baseline                             latest ten explicitly marked routine builds
-  mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
+  mate status [<id>]                               show recorded tasks by station or in detail; never start tasks or contact satellites
   mate inbox                                       crew members that finished since you last looked, and background results
   mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
   mate send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
@@ -131,7 +132,7 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
                                                     local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
                                                     no-mistakes requires a passed pipeline unless explicitly waived with --approved --expected-head <sha> --waive-pipeline;
-                                                    all landings but docs need independent review of the accepted commit, or of one with the identical change;
+                                                    requested reviews and user correction checks need a passing review of the accepted commit or identical change;
                                                     --not-a-secret: you looked at this file's quoted password, token or key and it is not real
   mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
@@ -491,7 +492,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, reviewed work itself)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.riskBased ? ' (risk-based)' : ''}${p.yolo ? ' +yolo (mate merges green, verified work itself)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
       for (const line of mergeChoices(p)) out(line);
       if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own mate there)`);
       if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the user confirmed them)');
@@ -681,7 +682,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 
     case 'status': {
       const { positionals } = parse(rest, {});
-      out(statusText(positionals[0] === undefined ? undefined : resolveId(positionals[0], env), env));
+      out(statusText(positionals[0], env));
       return 0;
     }
 

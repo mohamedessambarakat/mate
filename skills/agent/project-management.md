@@ -16,7 +16,7 @@ To opt an existing no-mistakes project into risk-based delivery, the user can ru
 
 A direct-PR project can run its builds on another machine that hc reaches (`mate add ... --machine <hc machine>`, or `mate spawn --on <machine>` for one task): the user names the machine; never pick one yourself. It is refused for `local-only`, `no-mistakes`, surveys, reviews, scratch and `--after`, and a machine that does not answer fails its running crew members after 10 minutes.
 
-`yolo` changes merge authority only, never the mode. It is on by default: mate merges green, reviewed work itself, and `mate merge` still asks for risky changes. `--no-yolo` makes every merge wait for the user. `--live <folder>` marks a folder they run the project from, fast-forwarded after every confirmed merge. State the resolved default for each choice while confirming, instead of asking them to choose from scratch.
+`yolo` changes merge authority only, never the mode. It is on by default: mate merges green, verified work itself, and `mate merge` still asks for risky changes. `--no-yolo` makes every merge wait for the user. `--live <folder>` marks a folder they run the project from, fast-forwarded after every confirmed merge. State the resolved default for each choice while confirming, instead of asking them to choose from scratch.
 
 What a yolo project merges without asking is the user's choice alone. Put two questions to them as clickable options, with nothing selected and no pick of your own:
 

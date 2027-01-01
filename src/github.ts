@@ -12,14 +12,25 @@ export function requireGh(env: NodeJS.ProcessEnv): string {
   return file;
 }
 
+/** Bound each forge subprocess. A hung gh must not monopolize the lead or watcher. */
+const GH_TIMEOUT_MS = 30_000;
+
+export function ghTimeout(env: NodeJS.ProcessEnv): number {
+  const value = Number(env.MATE_GH_TIMEOUT_MS);
+  return Number.isSafeInteger(value) && value > 0 && value <= 300_000 ? value : GH_TIMEOUT_MS;
+}
+
 /** Run gh in `cwd` with `env`. A Windows .cmd shim only starts through cmd.exe. */
 export function runGh(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunResult {
   const file = requireGh(env);
+  const timeoutMs = ghTimeout(env);
   if (isCmdShim(file)) {
-    const r = spawnSyncShim(file, args, { cwd, env, encoding: 'utf8', windowsHide: true });
-    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
+    const r = spawnSyncShim(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+    const error = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+      ? new Error(`gh ${args[0] ?? ''} timed out after ${timeoutMs / 1000}s`) : r.error;
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error };
   }
-  return run(file, args, { cwd, env });
+  return run(file, args, { cwd, env, timeoutMs });
 }
 
 function ghOrThrow(args: string[], cwd: string, env: NodeJS.ProcessEnv): string {
