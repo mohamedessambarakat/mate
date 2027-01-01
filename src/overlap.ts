@@ -1,6 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { backlogActive, findItem, holdActive } from './backlog.ts';
-import { changeComparer, ownPaths } from './carry.ts';
+import { changeComparer } from './carry.ts';
 import { closeMember } from './close.ts';
 import { isSatellite, loadConfig } from './config.ts';
 import { owedChecks, tooLate } from './checks.ts';
@@ -8,7 +8,7 @@ import { returnMessage, VALIDATE_MESSAGE } from './delivery.ts';
 import { withLock } from './fsx.ts';
 import { handoffHead } from './landing.ts';
 import { lockPath } from './paths.ts';
-import { docsOnly, highRisk, reviewsOf, roleOf, roundLimit, standingReview, verdictOf } from './reviews.ts';
+import { reviewsOf, roleOf, roundLimit, standingReview, verdictOf } from './reviews.ts';
 import { readSaid, unreadSaid } from './said.ts';
 import { isActive, memberRun, sendFollowUp, spawnMember } from './squad.ts';
 import { pendingMessages, sendMessage } from './steer.ts';
@@ -16,7 +16,7 @@ import { FINISHED, getTask, listTasks, logFile, mutateTask, requireTask, runnerA
 
 /**
  * The checks of a no-mistakes build, side by side and without a lead turn. A handoff (a `done` on a clean new commit) starts the
- * pipeline and mate's independent review of that same commit.
+ * pipeline alone, unless a requested review or correction check needs a reviewer.
  *
  *   a review fails           its findings go back in one message, which has the crew member stop the run first. The message waits for
  *                            the other reviews of the commit that are already working, at most MATE_REVIEW_WAIT_SECS (300) after the
@@ -93,14 +93,12 @@ function returnFindings(t: Task, reviews: Task[], heads: string[], env: NodeJS.P
 
 /** Whether `target` still needs a review that code may start. */
 function missingReview(t: Task, reviews: Task[], target: string, env: NodeJS.ProcessEnv): boolean {
-  const own = ownPaths(t, target);
-  const exempt = own && docsOnly(own.paths) && docsOnly(own.history) && !highRisk(t, own.paths, env);
+  // No routine second validation path. An existing requested review or a user-authored
+  // correction that requires a review is the only reason to start or renew one.
   const same = changeComparer(t);
-  if (exempt) {
-    // A check of the user's that applies needs its review, whatever the change is. One added since the reviews began does not.
-    const began = standingReview(reviews, 'reviewer', target, same).review;
-    if (!owedChecks(t, target, env).owed.some((o) => !tooLate(o, began))) return false;
-  }
+  const began = standingReview(reviews, 'reviewer', target, same).review;
+  const correction = owedChecks(t, target, env).owed.some((o) => !tooLate(o, began));
+  if (!reviews.some((r) => roleOf(r) === 'reviewer') && !correction) return false;
   if (latest(reviews, 'reviewer', target)) return false;
   const ofHandoff = latest(reviews, 'reviewer', t.handoff as string);
   // The review of the handoff is still going, failed, or ended without a verdict (the lead looks at that one).
@@ -171,7 +169,7 @@ export function advanceAll(env: NodeJS.ProcessEnv = process.env, now = Date.now(
   }
 }
 
-/** `mate send <id> --validate`: the lead's own word to start the pipeline, whatever kept code from it; the reviews start with it. */
+/** `mate send <id> --validate`: the lead's own word to start the pipeline, whatever kept code from it; any requested reviews and correction checks continue alongside it. */
 export function validate(id: string, resolveKeys: string[] | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
   const said = readSaid([id], env);
   if (said) throw new Error(`Not started: you had not read this yet.\n${said}\nRelay or record what matters, then run it again.`);

@@ -13,10 +13,8 @@ const NEEDS = /Missing or unsuccessful independent review/;
 
 describe('landing a user-facing build', () => {
   for (const risk of [undefined, 'low', 'normal', 'high', 'irreversible'] as const) {
-    it(`takes one passing code review at risk ${risk ?? 'missing'}`, (t) => {
+    it(`lands without a routine reviewer at risk ${risk ?? 'missing'}`, (t) => {
       const b = shop(t).build('one', STYLE, risk ? { risk } : {});
-      assert.throws(() => b.merge(), NEEDS, 'none yet');
-      b.review();
       b.merge();
       assert.ok(b.task().merge);
     });
@@ -91,7 +89,6 @@ describe('a home from before the enduser role was removed', () => {
     const s = shop(t);
     const b = s.build('one', STYLE);
     old(s, 'tried', { reviewOf: 'one', reviewHead: b.head(), reviewVerdict: 'pass', summary: 'PASS - used it' });
-    assert.throws(() => b.merge(), NEEDS, 'an enduser pass is no code review');
     for (const [id, head] of [['stuck', b.head()], ['stuck-before', 'a'.repeat(40)]] as const) old(s, id, { reviewOf: 'one', reviewHead: head, reviewVerdict: 'fail', summary: 'FAIL - stuck', findings: 'FAIL - stuck' });
     const again = cli(s.env, ['spawn', '--review', 'one', '--dry-run'], '');
     assert.equal(again.code, 0, again.err);

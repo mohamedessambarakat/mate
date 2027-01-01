@@ -15,7 +15,7 @@ const PR = 'https://github.com/example/repo/pull/7';
 const BRIEF = 'Title: Write the file\n## Intent\nwrite the member output file MODE:hold\n## mate spec\nKeep it to one file.\n- [ ] output\n';
 
 /** Every session is an interactive one that stays open (MODE:hold, which a review's own brief carries over too), so the test reports for it. */
-export async function handoffBuild(extra: NodeJS.ProcessEnv = {}, args: string[] = [], before?: (env: NodeJS.ProcessEnv) => void) {
+export async function handoffBuild(extra: NodeJS.ProcessEnv = {}, args: string[] = [], before?: (env: NodeJS.ProcessEnv) => void, requestReview = false) {
   const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up', MATE_SIGNAL_GRACE_SECS: '0', MATE_PR_POLL_SECS: '9999', ...extra }, 'no-mistakes');
   const { env } = p;
   const file = join(env.MATE_HOME as string, 'config', 'config.json');
@@ -59,6 +59,10 @@ export async function handoffBuild(extra: NodeJS.ProcessEnv = {}, args: string[]
     handoff(files: Record<string, string> = { 'src/a.ts': 'export const a = 1;\n' }): string {
       const head = commit(files);
       reportStatus(id, 'done', 'work is ready', {}, env);
+      if (requestReview && !reviews().some((r) => r.role === 'reviewer')) {
+        const requested = cli(env, ['spawn', '--review', id], '');
+        assert.equal(requested.code, 0, requested.err);
+      }
       return head;
     },
     /** One look of the watcher: its wake lines. */
@@ -123,3 +127,6 @@ export async function handoffBuild(extra: NodeJS.ProcessEnv = {}, args: string[]
   };
 }
 export type HandoffBuild = Awaited<ReturnType<typeof handoffBuild>>;
+
+/** Same fixture, but a user explicitly requests the optional reviewer. */
+export const requestedReviewBuild = (extra: NodeJS.ProcessEnv = {}, args: string[] = [], before?: (env: NodeJS.ProcessEnv) => void) => handoffBuild(extra, args, before, true);

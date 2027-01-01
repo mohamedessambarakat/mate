@@ -45,7 +45,7 @@ const EMPTY: WakeQueue = { seq: 0, generation: 0, announced: 0, rows: [] };
 
 const usable = (r: unknown): r is WakeRow => {
   const row = r as WakeRow;
-  return Boolean(row) && Number.isInteger(row.seq) && row.seq > 0 && KINDS.includes(row.kind) && typeof row.key === 'string' && typeof row.reason === 'string' && typeof row.at === 'string';
+  return Boolean(row) && Number.isSafeInteger(row.seq) && row.seq > 0 && KINDS.includes(row.kind) && typeof row.key === 'string' && typeof row.reason === 'string' && typeof row.at === 'string';
 };
 
 /** Errors a read of the queue file can raise for a moment (an antivirus scan, the search indexer, a sync client holding the file). */
@@ -97,32 +97,36 @@ function load(env: NodeJS.ProcessEnv): WakeQueue {
   const file = queuePath(env);
   const text = readQueueFile(file);
   if (text === null) return { ...EMPTY, rows: [] };
+  const safeCounter = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= Date.now() * 10;
   let raw: unknown;
+  let problem = '';
   try {
     raw = JSON.parse(text);
   } catch (err) {
-    const aside = `${file}.unreadable-${Date.now()}`;
-    copyFileSync(file, aside);
-    // Counters only ever grow by one, so the clock in milliseconds is above any real value; the old file's own numbers cover a clock that went back.
-    const floor = Math.max(Date.now(), highestSeen(text, 'seq'), highestSeen(text, 'generation'), highestSeen(text, 'announced'));
-    const fresh: WakeQueue = { seq: floor + 1, generation: floor + 1, announced: 0, rows: [{ seq: floor + 1, kind: 'recovery', key: 'queue', reason: `recovery: the wake queue could not be read (${(err as Error).message}); its old contents are in ${aside}`, at: new Date().toISOString() }] };
-    writeJsonAtomic(file, fresh);
-    return fresh;
+    problem = (err as Error).message;
   }
-  const q = raw as Partial<WakeQueue>;
-  const rows = Array.isArray(q.rows) ? q.rows : [];
-  const good = rows.filter(usable);
-  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
-  // A lost or broken counter must never let an outstanding acknowledgement consume a newer row: number past every row.
-  const seq = Math.max(num(q.seq), ...good.map((r) => r.seq), 0);
-  const out: WakeQueue = { seq, generation: num(q.generation), announced: num(q.announced), rows: good };
-  if (good.length < rows.length) {
-    const dropped = rows.filter((r) => !usable(r)).slice(0, 20).map((r) => JSON.stringify(r)).join('; ');
-    out.seq += 1;
-    out.generation += 1;
-    out.rows.push({ seq: out.seq, kind: 'recovery', key: 'queue', reason: `recovery: ${rows.length - good.length} unusable wake row(s) were removed: ${dropped}`, at: new Date().toISOString() });
-  }
-  return out;
+  const q = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Partial<WakeQueue> : null;
+  const rows = q && Array.isArray(q.rows) ? q.rows : [];
+  const good = rows.filter((r) => usable(r) && safeCounter(r.seq));
+  const unique = new Set(good.map((r) => r.seq));
+  const greatest = good.reduce((max, row) => Math.max(max, row.seq), 0);
+  if (!problem && (!q || !Array.isArray(q.rows))) problem = 'expected a queue object with rows';
+  else if (!problem && q && (!safeCounter(q.seq) || !safeCounter(q.generation) || !safeCounter(q.announced)
+    || q.seq < greatest || q.announced > q.generation)) problem = 'invalid wake queue counters';
+  else if (!problem && (good.length !== rows.length || unique.size !== good.length)) problem = 'invalid or duplicate wake queue rows';
+  if (!problem && q) return q as WakeQueue;
+
+  // Preserve every byte before repairing. Real, usable pending rows are rebased
+  // above the old counters rather than lost or vulnerable to an old acknowledgement.
+  const aside = `${file}.unreadable-${Date.now()}`;
+  copyFileSync(file, aside);
+  const floor = Math.max(Date.now(), highestSeen(text, 'seq'), highestSeen(text, 'generation'), highestSeen(text, 'announced'), greatest);
+  let seq = floor;
+  const recovered = good.sort((a, b) => a.seq - b.seq).map((r) => ({ ...r, seq: ++seq }));
+  recovered.push({ seq: ++seq, kind: 'recovery', key: 'queue', reason: `recovery: the wake queue could not be read (${problem}); its old contents are in ${aside}`, at: new Date().toISOString() });
+  const fresh: WakeQueue = { seq, generation: seq, announced: 0, rows: recovered };
+  writeJsonAtomic(file, fresh);
+  return fresh;
 }
 
 function change<T>(env: NodeJS.ProcessEnv, fn: (q: WakeQueue) => T): T {

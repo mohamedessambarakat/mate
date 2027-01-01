@@ -8,7 +8,7 @@ import { checksNotGreen, parsePrUrl, prLandedFiles, readProducers, requiredCheck
 import { declaredWait, describeStatus, formatStatusLine, openItems, parseStatusLine, readStatus, statusFile } from '../src/status.ts';
 import { mergeLocal } from '../src/landing.ts';
 import { inboxBody, pendingMessages, writeInbox } from '../src/steer.ts';
-import { getTask, type Task } from '../src/tasks.ts';
+import { getTask, mutateTask, type Task } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
 import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, taskFilePath, waitFor } from './helpers.ts';
 
@@ -263,7 +263,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       git(dir, 'clone', '-q', bare, live);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50' };
       const source = githubSource(bare);
-      assert.equal(cli(env, ['add', source, '--name', 'repo', '--risk-based', '--no-yolo', '--live', live]).code, 0);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--risk-based', '--no-yolo', '--no-merge-deploys', '--live', live]).code, 0);
       const clone = cloneOf(env, 'repo');
 
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
@@ -511,7 +511,7 @@ describe('local-only landing', () => {
     }
   });
 
-  it('lands documentation without a review, but not code hidden behind it in a submodule or in the history', () => {
+  it('lands ordinary docs without a reviewer, but never ignores a requested review of a hidden change', () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'repo'));
@@ -539,8 +539,12 @@ describe('local-only landing', () => {
       };
       const before = git(repo, 'rev-parse', 'main').trim();
       const bump = build('1-bump', () => { link('b'); commit('docs', { 'docs/a.md': 'a' }); });
+      reviewed(env, bump.id);
+      mutateTask(bump.id + '-review', () => ({ reviewVerdict: 'fail', findings: 'FAIL - added submodule', summary: 'FAIL - added submodule' }), env);
       assert.throws(() => mergeLocal(bump, env, true), /independent review/);
       const hidden = build('2-hidden', () => { commit('code', { 'src/x.js': 'x' }); commit('undo', { 'src/x.js': null }); commit('docs', { 'docs/a.md': 'a' }); });
+      reviewed(env, hidden.id);
+      mutateTask(hidden.id + '-review', () => ({ reviewVerdict: 'fail', findings: 'FAIL - history contains code', summary: 'FAIL - history contains code' }), env);
       assert.throws(() => mergeLocal(hidden, env, true), /independent review/);
       assert.equal(git(repo, 'rev-parse', 'main').trim(), before, 'main did not move');
       assert.match(mergeLocal(build('3-docs', () => commit('docs', { 'docs/a.md': 'a' })), env, true), /merged docs\/3-docs into local main/);

@@ -11,7 +11,7 @@ it('accepts only evidence for the accepted revision and every requested outcome'
   try {
     const id = 'sample', head = 'a'.repeat(40);
     claimTaskDir(id,env);
-    saveTask({id,mode:'direct-PR',prHead:head} as Task,env);
+    saveTask({id, title: id, project: 'shop', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, mode:'direct-PR',prHead:head, status:'done', createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), runs:1, followUps:[], seen:true} as Task,env);
     mkdirSync(dirname(briefFile(id,env)),{recursive:true});
     writeFileSync(briefFile(id,env),'## Intent\n- [ ] user note\n## mate spec\n~~~~text\n- [ ] issue data\n~~~\n- [ ] still quoted\n~~~~\n- [ ] checkout\n- [ ] refund');
     const row = {criterion:'checkout',expected:'80',observed:'80',evidence:'checkout.spec.ts',status:'pass'};

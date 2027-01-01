@@ -45,7 +45,7 @@ describe('moving the home from ~/.amigo to ~/.mate', () => {
       const dir = join(u, '.amigo', 'state', 'tasks', 'repo-1');
       mkdirSync(dir, { recursive: true });
       const now = new Date().toISOString();
-      writeFileSync(join(dir, 'task.json'), JSON.stringify({ id: 'repo-1', status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [] }));
+      writeFileSync(join(dir, 'task.json'), JSON.stringify({ id: 'repo-1', title: 'Build', project: 'repo', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [], seen: true }));
       assert.throws(() => migrateHome({}, u), /still open there \(repo-1\)/);
       assert.ok(existsSync(join(u, '.amigo')) && !existsSync(join(u, '.mate')));
     } finally {

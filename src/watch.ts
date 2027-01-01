@@ -13,7 +13,7 @@ import { progressFile, syncRemote } from './remote.ts';
 import { prWatch } from './merge.ts';
 import { describeTend, openPipelineBuilds, tendDaemon } from './nmdaemon.ts';
 import { declaredWait as statusWait, readStatus, statusFile } from './status.ts';
-import { FINISHED, listTasks, logFile, runnerAlive, type Task } from './tasks.ts';
+import { FINISHED, listTasks, logFile, runnerAlive, taskSnapshot, type Task } from './tasks.ts';
 import { terminalBackend, type EndpointState } from './terminal.ts';
 import { appendWake, findDelivery, markAnnounced, readQueue, recordDelivery, takeRecovery, type WakeKind } from './wakes.ts';
 
@@ -128,11 +128,13 @@ interface Memory {
   daemon: { at: number };
   /** The config.json problem last surfaced; null while it is fine. */
   config: string | null;
+  /** Damaged task records stop scheduling until restored, and wake only once per distinct problem. */
+  taskState: string | null;
 }
 
 const loadMemory = (env: NodeJS.ProcessEnv): Memory => {
   const m = readJson<Partial<Memory>>(memoryPath(env), {});
-  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, startup: m.startup ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, problems: m.problems ?? {}, said: m.said ?? {}, daemon: { at: m.daemon?.at ?? 0 }, config: m.config ?? null };
+  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, startup: m.startup ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, problems: m.problems ?? {}, said: m.said ?? {}, daemon: { at: m.daemon?.at ?? 0 }, config: m.config ?? null, taskState: m.taskState ?? null };
 };
 
 // ---------- registered checks ----------
@@ -299,7 +301,28 @@ function runRegisteredCheck(c: CheckSpec, timeoutSecs: number): string | null {
  * wake queue. The memory of what was already surfaced is written after that append, under the caller's watcher lock.
  */
 export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
+  return scanFleet(env, now).wakes;
+}
+
+/** Bound the aggregate work per scan as well as each subprocess. Reclassify the fleet
+ * before another expensive operation; urgent local results never wait behind routine checks.
+ */
+function scanFleet(env: NodeJS.ProcessEnv, now = Date.now(), background = true): { wakes: Wake[]; deferred: boolean } {
   const tun = tunables(env);
+  const mem = loadMemory(env);
+  const state = taskSnapshot(env);
+  if (state.problems.length) {
+    const problem = state.problems.join('\n');
+    const wakes: Wake[] = mem.taskState === problem ? [] : [{
+      kind: 'recovery', key: 'task-state',
+      reason: `recovery: task state is incomplete; scheduling is paused. Inspect mate status and restore the damaged record(s). ${state.problems.join('; ')}`,
+    }];
+    for (const w of wakes) appendWake(w.kind, w.key, w.reason, env);
+    mem.taskState = problem;
+    writeJsonAtomic(memoryPath(env), mem);
+    return { wakes, deferred: false };
+  }
+  mem.taskState = null;
   try {
     // Remote crew members: what their machines report is taken in first, so the signals below see it (remote.ts).
     syncRemote(env, now);
@@ -315,7 +338,6 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   } catch {
     // the classification below still runs on what is recorded
   }
-  const mem = loadMemory(env);
   const tasks = listTasks(env);
   const wakes: Wake[] = [];
 
@@ -407,51 +429,6 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   for (const id of Object.keys(mem.gone)) if (!tasks.some((t) => t.id === id)) delete mem.gone[id];
   for (const id of Object.keys(mem.startup)) if (!tasks.some((t) => t.id === id && t.status !== 'closed')) delete mem.startup[id];
 
-  // Checks: each runs on its own interval; whatever it prints wakes mate.
-  for (const c of listChecks(env)) {
-    const every = c.every ?? tun.checkInterval;
-    if ((now - (mem.checks[c.name] ?? 0)) / 1000 < every) continue;
-    mem.checks[c.name] = now;
-    const reason = runRegisteredCheck(c, tun.checkTimeout);
-    if (reason) wakes.push({ kind: 'check', key: `check:${c.name}`, reason });
-  }
-  for (const name of Object.keys(mem.checks)) if (!listChecks(env).some((c) => c.name === name)) delete mem.checks[name];
-
-  // PRs: a build's recorded, unmerged PR is read live on its own cadence (merge.ts prWatch). A change to merged (recorded and
-  // cleaned up there), closed, CI red, or green and mergeable wakes mate once per state and head; CI still running is absorbed.
-  for (const t of tasks) {
-    if (!t.pr || t.merge || t.status === 'closed' || t.status === 'closing') {
-      delete mem.prs[t.id];
-      continue;
-    }
-    const seen = mem.prs[t.id];
-    if (seen && (now - seen.at) / 1000 < tun.prPoll) continue;
-    let read: { sig: string; line: string };
-    try {
-      read = prWatch(t.id, env);
-    } catch (err) {
-      // An unreadable PR (network, gh auth) is reported once per distinct error, then absorbed until it changes.
-      read = { sig: `error:${(err as Error).message}`, line: `could not read ${t.pr}: ${(err as Error).message}` };
-    }
-    mem.prs[t.id] = { sig: read.sig, at: now };
-    if (read.sig !== seen?.sig && !read.sig.startsWith('pending')) wakes.push({ kind: 'check', key: `pr:${t.id}`, reason: `check: ${t.id} PR ${read.line}` });
-  }
-  for (const id of Object.keys(mem.prs)) if (!tasks.some((t) => t.id === id)) delete mem.prs[id];
-
-  // The no-mistakes daemon: while open builds use it, one step per read moves a positively down daemon towards running (never a
-  // live, starting or unreadable one, see nmdaemon.ts). mate wakes once it answers, to steer those builds to reattach, and once
-  // per episode when it cannot be started or keeps dying.
-  const builds = openPipelineBuilds(env);
-  if (builds.length && (now - mem.daemon.at) / 1000 >= tun.nmDaemon) {
-    mem.daemon.at = now;
-    try {
-      const r = tendDaemon(env, now, { waitMs: 500 });
-      if (r.kind === 'restarted' || r.kind === 'failed' || r.kind === 'keeps-dying') wakes.push({ kind: 'check', key: 'daemon:no-mistakes', reason: `check: ${describeTend(r, builds)}` });
-    } catch {
-      // a held lock (mate daemon is tending it right now) or an unreadable state file: the next read tries again
-    }
-  }
-
   // Heartbeat: a backstop for results that were surfaced but stay unread, backing off while nothing changes.
   const unread = tasks.filter((t) => FINISHED.includes(t.status) && !t.seen).map((t) => t.id).sort().join(',');
   if (!unread) {
@@ -466,10 +443,69 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
     }
   }
 
+  // Each background operation is bounded and sorted by next due time. This covers
+  // both user checks and PRs, rather than letting a fleet of slow checks starve PRs.
+  const jobs: { due: number; run: () => void }[] = [];
+  const registered = listChecks(env);
+  for (const c of registered) {
+    const due = (mem.checks[c.name] ?? 0) + (c.every ?? tun.checkInterval) * 1000;
+    if (due > now) continue;
+    jobs.push({ due, run: () => {
+      mem.checks[c.name] = now;
+      const reason = runRegisteredCheck(c, tun.checkTimeout);
+      if (reason) wakes.push({ kind: 'check', key: `check:${c.name}`, reason });
+    } });
+  }
+  for (const name of Object.keys(mem.checks)) if (!registered.some((c) => c.name === name)) delete mem.checks[name];
+
+  for (const t of tasks) {
+    if (!t.pr || t.merge || t.status === 'closed' || t.status === 'closing') {
+      delete mem.prs[t.id];
+      continue;
+    }
+    const seen = mem.prs[t.id];
+    const due = (seen?.at ?? 0) + tun.prPoll * 1000;
+    if (due > now) continue;
+    jobs.push({ due, run: () => {
+      let read: { sig: string; line: string };
+      try {
+        read = prWatch(t.id, env);
+      } catch (err) {
+        read = { sig: `error:${(err as Error).message}`, line: `could not read ${t.pr}: ${(err as Error).message}` };
+      }
+      mem.prs[t.id] = { sig: read.sig, at: now };
+      if (read.sig !== seen?.sig && !read.sig.startsWith('pending')) wakes.push({ kind: 'check', key: `pr:${t.id}`, reason: `check: ${t.id} PR ${read.line}` });
+    } });
+  }
+  for (const id of Object.keys(mem.prs)) if (!tasks.some((t) => t.id === id)) delete mem.prs[id];
+
+  const builds = openPipelineBuilds(env);
+  const daemonDue = mem.daemon.at + tun.nmDaemon * 1000;
+  if (builds.length && daemonDue <= now) jobs.push({ due: daemonDue, run: () => {
+    mem.daemon.at = now;
+    try {
+      const r = tendDaemon(env, now, { waitMs: 500 });
+      if (r.kind === 'restarted' || r.kind === 'failed' || r.kind === 'keeps-dying') wakes.push({ kind: 'check', key: 'daemon:no-mistakes', reason: `check: ${describeTend(r, builds)}` });
+    } catch {
+      // A held lock or unreadable daemon record: the next read tries again.
+    }
+  } });
+
+  let completed = 0;
+  if (background && !wakes.length) {
+    jobs.sort((a, b) => a.due - b.due);
+    const budgetEnd = Date.now() + 1_000;
+    for (const job of jobs) {
+      if (wakes.length || (completed > 0 && Date.now() >= budgetEnd)) break;
+      job.run();
+      completed++;
+    }
+  }
+
   // Queue first, then memory: a watcher killed between the two re-surfaces a wake, and never loses one.
   for (const w of wakes) appendWake(w.kind, w.key, w.reason, env);
   writeJsonAtomic(memoryPath(env), mem);
-  return wakes;
+  return { wakes, deferred: completed < jobs.length };
 }
 
 // ---------- the watcher process ----------
@@ -593,12 +629,13 @@ export async function watchCycle(env: NodeJS.ProcessEnv, opts: { signal?: AbortS
       const leadPid = Number(env.MATE_LEAD_PID);
       if (Number.isInteger(leadPid) && leadPid > 0 && !pidAlive(leadPid)) return { kind: 'failed', text: 'watcher: exiting - the lead session ended' };
       writeFileSync(beaconPath(env), String(Date.now()));
-      let wakes = scan(env);
+      const cycle = scanFleet(env);
+      let wakes = cycle.wakes;
       if (wakes.length && wakes.every((w) => w.kind === 'signal') && tun.signalGrace > 0) {
         // Linger so crew members finishing together coalesce into one wake.
         await sleep(tun.signalGrace * 1000);
         writeFileSync(beaconPath(env), String(Date.now()));
-        wakes = [...wakes, ...scan(env)];
+        wakes = [...wakes, ...scanFleet(env, Date.now(), false).wakes];
       }
       // scan() already queued them durably.
       if (wakes.length) {
@@ -608,7 +645,7 @@ export async function watchCycle(env: NodeJS.ProcessEnv, opts: { signal?: AbortS
         appendWake('heartbeat', 'heartbeat', `heartbeat: the watcher ran ${Math.round(tun.maxCycle / 3600)}h with nothing actionable; it re-arms at the next turn end`, env);
         return deliver(`heartbeat: the watcher ran ${Math.round(tun.maxCycle / 3600)}h with nothing actionable; it re-arms at the next turn end`);
       }
-      await sleep(pollMs);
+      await sleep(cycle.deferred ? Math.min(pollMs, 250) : pollMs);
     }
   } catch (err) {
     return { kind: 'failed', text: `watcher: FAILED - ${(err as Error).message}` };

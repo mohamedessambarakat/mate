@@ -11,10 +11,6 @@ import { briefFile, listTasks, RETIRED_REVIEW_ROLE, requireTask, type Task } fro
 
 export const reviewResult = (note: string): 'pass' | 'fail' => (/^PASS - \S/.test(note) ? 'pass' : 'fail');
 
-/** Written documentation only. The feature map selects tests, so it is not. */
-export const docsOnly = (paths: readonly string[]): boolean =>
-  paths.length > 0 && paths.every(p => p === 'README.md' || (/^docs\/.+\.(?:md|png|jpe?g|svg)$/i.test(p) && p !== 'docs/FEATURE-MAP.md'));
-
 /** High-impact work gets a full review whenever its code changed, never one of only the difference. */
 export const highRisk = (t: Task, paths: readonly string[], env: NodeJS.ProcessEnv): boolean =>
   [t.risk, t.verification?.risk].some((r) => r === 'high' || r === 'irreversible') ||
@@ -124,23 +120,31 @@ export function reviewLines(t: Task, head: string, env: NodeJS.ProcessEnv): stri
 }
 
 /**
- * Every landing needs a passing independent review of its change, except documentation, which needs none unless it was
- * marked high risk or a review was asked for. Its evidence is still checked. `history` is what its commits touch: code that was
- * added and removed again lands in the history, so it is reviewed too. A review and evidence from another commit count only while
+ * An explicitly requested review or a user-authored correction check needs a passing review. Ordinary builds rely on their
+ * selected delivery path; evidence is still checked for every build. A review and evidence from another commit count only while
  * the build's own change is identical there (carry.ts); `tip` is the commit it lands on, when the caller knows it. Returns the
  * reviews it relied on, and adds what is worth a line to `notes`. The user's earlier corrections are gated here too (checks.ts): one
  * that a review must answer makes that review necessary, whatever the change is.
  */
-export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false, history: readonly string[] = [], tip?: string, notes: string[] = []): Task[] {
+export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, paths: string[], approved = false, _history: readonly string[] = [], tip?: string, notes: string[] = []): Task[] {
   const same = changeComparer(t, tip);
   const reviews = reviewsOf(t, env);
   const high = highRisk(t, paths, env);
   const code = standingReview(reviews, 'reviewer', head, same, high);
   const owes = owedChecks(t, head, env, tip);
   const asked = owes.owed.filter((o) => !tooLate(o, code.review)).map((o) => o.check.id);
-  const exempt = !asked.length && !code.review && docsOnly(paths) && (!history.length || docsOnly(history)) && t.risk !== 'high' && t.risk !== 'irreversible';
-  if (!exempt && code.verdict !== 'pass') {
+  const required = asked.length > 0 || reviews.some((r) => roleOf(r) === 'reviewer');
+  if (required && code.verdict !== 'pass') {
     throw new Error(`Missing or unsuccessful independent review at ${head}${code.why ? ` (${code.why})` : ''}${asked.length ? ` (it also answers ${asked.join(', ')})` : ''}. Run mate spawn --review ${t.id} on the clean accepted commit and obtain PASS with evidence.`);
+  }
+  const requested: Task[] = code.review ? [code.review] : [];
+  for (const role of new Set(reviews.map(roleOf))) {
+    if (role === 'reviewer') continue;
+    const other = standingReview(reviews, role, head, same, high);
+    if (other.verdict !== 'pass' || !other.review) {
+      throw new Error(`Missing or unsuccessful requested ${role} review at ${head}${other.why ? ` (${other.why})` : ''}. Run mate spawn --review ${t.id} --role ${role} on the clean accepted commit and obtain PASS with evidence.`);
+    }
+    requested.push(other.review);
   }
   const current = requireTask(t.id, env);
   assertEvidence(t, head, env, approved, same);
@@ -148,5 +152,5 @@ export function assertReviewed(t: Task, head: string, env: NodeJS.ProcessEnv, pa
   const open = openChecks(current, owes, code.review);
   notes.push(...open.notes);
   if (open.why) throw new Error(`Not merging ${t.id}: ${open.why}\nNothing was merged.`);
-  return code.review ? [code.review] : [];
+  return requested;
 }

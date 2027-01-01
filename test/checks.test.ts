@@ -161,7 +161,7 @@ it('takes over the records of the older way once, and drops the old commands', (
   const file = join(s.env.MATE_HOME as string, 'state', 'health', 'shop.json');
   mkdirSync(join(file, '..'), { recursive: true });
   writeFileSync(file, JSON.stringify({ corrections: [{ slug: 'cart-round', count: 2 }, { slug: 'menu-gap', count: 1, check: 'menu-test' }], escaped: 2, reverts: ['x'] }));
-  const tagged = (id: string, corrections: string[]) => saveTask({ id, title: id, project: 'shop', mode: 'direct-PR', status: 'closed', createdAt: id, corrections } as Task, s.env);
+  const tagged = (id: string, corrections: string[]) => saveTask({ id, title: id, project: 'shop', mode: 'direct-PR', status: 'closed', agent: 'fake', cwd: s.dir, repo: null, worktree: null, branch: null, baseSha: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', runs: 1, followUps: [], seen: true, corrections } as Task, s.env);
   tagged('a', ['twice', 'only-once']);
   tagged('b', ['twice']);
   assert.deepEqual(loadChecks('shop', s.env).map((c) => [c.id, c.state, c.from]), [['cart-round', 'waiting', []], ['menu-gap', 'removed', []], ['twice', 'waiting', ['a', 'b']]]);

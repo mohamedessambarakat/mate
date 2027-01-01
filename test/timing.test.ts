@@ -17,12 +17,12 @@ it('shows observed lifecycle milestones in order, with separate overlapping work
   const head = 'a'.repeat(40);
   const id = 'build', review = 'review';
   for (const name of [id, review]) claimTaskDir(name, env);
-  saveTask({ id, createdAt: at(0), updatedAt: at(0), status: 'queued' } as Task, env);
+  saveTask({ id, title: id, project: 'shop', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, createdAt: at(0), updatedAt: at(0), status: 'queued', runs: 0, followUps: [], seen: true } as Task, env);
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at(2)) });
   mutateTask(id, () => ({ startedAt: at(2), status: 'running' }), env);
   t.mock.timers.tick(3000);
   mutateTask(id, () => ({ pr: 'https://github.com/sample/project/pull/1', prHead: head, status: 'done' }), env);
-  saveTask({ id: review, createdAt: at(6), status: 'running', reviewOf: id, reviewHead: head } as Task, env);
+  saveTask({ id: review, title: review, project: 'shop', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, createdAt: at(6), updatedAt: at(6), status: 'running', runs: 1, followUps: [], seen: true, reviewOf: id, reviewHead: head } as Task, env);
   t.mock.timers.tick(2000);
   recordGreenChecks(requireTask(id, env), 'b'.repeat(40), env);
   recordGreenChecks(requireTask(id, env), head, env);
@@ -44,7 +44,7 @@ it('prints only known milestones for older records', t => {
   const id = 'old';
   claimTaskDir(id, env);
   saveTask({
-    id, createdAt: '2026-01-01T00:00:00.000Z', status: 'done',
+    id, title: id, project: 'shop', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, runs: 1, followUps: [], seen: true, createdAt: '2026-01-01T00:00:00.000Z', status: 'done',
     startedAt: '2026-01-01T00:00:07.000Z', updatedAt: '2026-01-01T03:00:00.000Z',
   } as Task, env);
   const result = cli(env, ['timing', id]);

@@ -8,7 +8,7 @@ import { sessionDigest } from '../src/digest.ts';
 import { UNSAID, USER_NOTE } from '../src/said.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
 import { mateHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
-import { beat, claimTaskDir, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts';
+import { beat, claimTaskDir, getTask, listTasks, mutateTask, saveTask, taskFile, type Task } from '../src/tasks.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { ackWakes, appendWake, drainWakes, latestPerKey, queuePath, readQueue, takeRecovery } from '../src/wakes.ts';
 import { declaredWait, registerCheck, scan, supervisionNeed, watchCycle, watcherHealthy } from '../src/watch.ts';
@@ -86,6 +86,41 @@ describe('wake queue', () => {
       const q = readQueue(env);
       assert.equal(q.rows.length, 1);
       assert.match(q.rows[0]!.reason, /could not be read.*unreadable-/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('recovers valid JSON with the wrong queue shape and preserves the original bytes', () => {
+    const { dir, env } = makeHome();
+    try {
+      appendWake('signal', 'task:1', 'old', env);
+      writeFileSync(queuePath(env), 'null');
+      const result = cli(env, ['wake', 'status']);
+      assert.equal(result.code, 0, result.err);
+      const aside = readdirSync(dirname(queuePath(env))).find((f) => f.includes('.unreadable-'));
+      assert.ok(aside);
+      assert.equal(readFileSync(join(dirname(queuePath(env)), aside), 'utf8'), 'null');
+      const recovered = drainWakes(env);
+      assert.match(recovered.rows[0]!.reason, /expected a queue object/);
+      assert.match(ackWakes(1, 1, env), /Acknowledged nothing/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('rebases usable rows when valid JSON has damaged counters or rows', () => {
+    const { dir, env } = makeHome();
+    try {
+      appendWake('signal', 'task:1', 'keep this', env);
+      const old = readQueue(env);
+      writeFileSync(queuePath(env), JSON.stringify({ ...old, seq: -1, generation: 1.5, rows: [...old.rows, null] }));
+      const repaired = readQueue(env);
+      assert.equal(repaired.rows[0]!.reason, 'keep this');
+      assert.ok(repaired.rows[0]!.seq > old.seq);
+      assert.match(repaired.rows.at(-1)!.reason, /invalid wake queue counters/);
+      assert.deepEqual(readQueue(env), repaired);
+      assert.match(ackWakes(old.seq, old.generation, env), /Acknowledged nothing/);
     } finally {
       cleanup(dir);
     }
@@ -225,6 +260,75 @@ describe('wake queue', () => {
       }
     });
   }
+});
+
+describe('status observation', () => {
+  it('shows healthy tasks and names unreadable task records without rewriting or hiding them from scheduling guards', () => {
+    const { dir, env } = makeHome();
+    try {
+      fakeTask(env, 'healthy', { status: 'queued', runs: 0 });
+      fakeTask(env, 'broken');
+      writeFileSync(taskFile('broken', env), '{oops');
+      const before = readFileSync(taskFile('healthy', env), 'utf8');
+      const result = cli(env, ['status']);
+      assert.equal(result.code, 0, result.err);
+      assert.match(result.out, /Task state incomplete/);
+      assert.match(result.out, /broken.*task.json/);
+      assert.match(result.out, /healthy/);
+      assert.equal(readFileSync(taskFile('broken', env), 'utf8'), '{oops');
+      assert.equal(readFileSync(taskFile('healthy', env), 'utf8'), before);
+      assert.match(cli(env, ['status', 'healthy']).out, /healthy.*queued/);
+      assert.throws(() => listTasks(env), /Task state is incomplete/);
+      // An incomplete fleet must never start its queued work, whether the watcher
+      // reports the corruption as a wake or fails the scan outright.
+      try { scan(env); } catch (err) { assert.match(String(err), /Task state is incomplete/); }
+      assert.equal(readFileSync(taskFile('healthy', env), 'utf8'), before);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('does not treat a structurally incomplete JSON object as a healthy task', () => {
+    const { dir, env } = makeHome();
+    try {
+      fakeTask(env, 'healthy', { status: 'queued', runs: 0 });
+      fakeTask(env, 'partial');
+      const partial = JSON.stringify({ id: 'partial', status: 'queued', createdAt: new Date().toISOString() });
+      writeFileSync(taskFile('partial', env), partial);
+      const result = cli(env, ['status']);
+      assert.equal(result.code, 0, result.err);
+      assert.match(result.out, /Task state incomplete/);
+      assert.match(result.out, /partial.*invalid or missing fields:.*followUps/);
+      assert.match(result.out, /healthy/);
+      assert.equal(readFileSync(taskFile('partial', env), 'utf8'), partial);
+      assert.throws(() => listTasks(env), /Task state is incomplete/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('does not start or refresh queued work merely by displaying status', () => {
+    const { dir, env } = makeHome();
+    try {
+      Object.assign(env, { MATE_LOAD1: '0', MATE_CORES: '100', MATE_DISK_FREE_MB: '100000', MATE_FREE_MB: '4096' });
+      const config = join(env.MATE_HOME!, 'config', 'config.json');
+      const flag = join(dir, 'busy.flag');
+      writeFileSync(flag, 'busy');
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), laneCapacity: { cap: 1, admitSpawns: true, reserveFlags: [{ path: flag, label: 'test' }] } }));
+      const spawned = cli(env, ['spawn', '--scratch'], 'Title: status observation test');
+      assert.equal(spawned.code, 0, spawned.err);
+      const id = idFrom(spawned.out);
+      assert.equal(getTask(id, env)?.status, 'queued');
+      const before = readFileSync(taskFile(id, env), 'utf8');
+      rmSync(flag);
+      const result = cli(env, ['status']);
+      assert.equal(result.code, 0, result.err);
+      assert.match(result.out, /queued \(1\)/);
+      assert.equal(readFileSync(taskFile(id, env), 'utf8'), before);
+    } finally {
+      cleanup(dir);
+    }
+  });
 });
 
 describe('session lock', () => {

@@ -59,6 +59,8 @@ import {
   clearSpawning,
   lastLines,
   listTasks,
+  taskSnapshot,
+  resolveId,
   logFile,
   markSpawning,
   mutateTask,
@@ -73,7 +75,7 @@ import {
   type Task,
 } from './tasks.ts';
 import { leaseWorktree } from './worktree.ts';
-import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled, syncWarnings } from './remote.ts';
+import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled } from './remote.ts';
 import { addItem, backlogActive, findItem, listItems, notDispatchable, removeItem, replayPendingCloses, startItem } from './backlog.ts';
 import { laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
 import { claudeProfileArgs, resolveDispatch, familyOf } from './dispatch.ts';
@@ -1393,14 +1395,14 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   return lines;
 }
 
-export function statusText(id: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const silent = syncWarnings(syncRemote(env, Date.now(), id), env);
-  drain(env);
-  const warn = silent.length ? `${silent.join('\n')}\n` : '';
-  return warn + statusBody(id, env);
+export function statusText(ref: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const { tasks, problems } = taskSnapshot(env);
+  const warning = problems.length ? `Task state incomplete; scheduling is paused until these records are restored:\n${problems.join('\n')}\n` : '';
+  const id = ref === undefined ? undefined : resolveId(ref, env, tasks);
+  return warning + statusBody(id, env, tasks, problems.length > 0);
 }
 
-function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
+function statusBody(id: string | undefined, env: NodeJS.ProcessEnv, all: Task[], incomplete: boolean): string {
   if (id) {
     const t = requireTask(id, env);
     const lines = [
@@ -1412,7 +1414,8 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
     if (t.issue) lines.push(`issue:   #${t.issue.number} ${t.issue.url}`);
     if (t.summary) lines.push(`result:  ${t.summary}`);
     if (t.followUps.length) lines.push(`follow-ups: ${t.followUps.length}`);
-    lines.push(...deliveryLines(t, env));
+    if (!incomplete) lines.push(...deliveryLines(t, env));
+    else if (t.pr) lines.push(`pr:      ${t.pr}`);
     if (t.worktree && t.repo && existsSync(t.worktree)) {
       const files = changedFiles(t.repo, t.worktree, t.gitDir);
       lines.push(files.length ? `uncommitted files:\n${files.map((f) => `  ${f}`).join('\n')}` : 'uncommitted files: none');
@@ -1420,7 +1423,6 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
     lines.push(`output:  ${logFile(t.id, env)}`);
     return lines.join('\n');
   }
-  const all = listTasks(env);
   const open = all.filter((t) => t.status !== 'closed');
   const config = loadConfig(env);
   const stuck = open.filter((t) => startupState(t, env) === 'stuck at startup').length;

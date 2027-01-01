@@ -267,8 +267,7 @@ export function keepMemberNumber(id: string, env: NodeJS.ProcessEnv): void {
  * The task a person means: its exact id, its number (`7`), or the start of its id. When several match, the one crew member that
  * is still open wins.
  */
-export function resolveId(ref: string, env: NodeJS.ProcessEnv = process.env): string {
-  const all = listTasks(env);
+export function resolveId(ref: string, env: NodeJS.ProcessEnv = process.env, all = listTasks(env)): string {
   if (all.some((t) => t.id === ref)) return ref;
   // `arm3` and `#3` still mean task 3 (an old habit). An id from before numbering that starts with such a word (arm12-deadbeef) wins over the shorthand.
   const shorthand = ref && !all.some((t) => memberNumber(t.id) === null && t.id.startsWith(ref));
@@ -395,7 +394,13 @@ export function runnerAlive(id: string, env: NodeJS.ProcessEnv = process.env, no
 
 export function getTask(id: string, env: NodeJS.ProcessEnv = process.env): Task | null {
   assertValidId(id);
-  return readJson<Task | null>(taskFile(id, env), null);
+  const absent = Symbol('absent');
+  const value = readJson<unknown>(taskFile(id, env), absent);
+  if (value === absent) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || (value as Task).id !== id) {
+    throw new Error(`Cannot read ${taskFile(id, env)}: expected a task record for ${id}`);
+  }
+  return value as Task;
 }
 
 export function requireTask(id: string, env: NodeJS.ProcessEnv = process.env): Task {
@@ -430,14 +435,43 @@ export function mutateTask(id: string, fn: (t: Task) => Partial<Task> | null, en
   });
 }
 
-export function listTasks(env: NodeJS.ProcessEnv = process.env): Task[] {
+/** Diagnostic snapshot only: preserve damaged files in place and report them.
+ * Mutating callers must use listTasks, which refuses an incomplete fleet.
+ */
+export function taskSnapshot(env: NodeJS.ProcessEnv = process.env): { tasks: Task[]; problems: string[] } {
   const dir = tasksDir(env);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((d) => ID_RE.test(d))
-    .map((d) => readJson<Task | null>(taskFile(d, env), null))
-    .filter((t): t is Task => t !== null)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const tasks: Task[] = [];
+  const problems: string[] = [];
+  if (!existsSync(dir)) return { tasks, problems };
+  const statuses: readonly Status[] = ['queued', 'running', 'verifying', 'done', 'blocked', 'question', 'failed', 'closing', 'closed'];
+  for (const id of readdirSync(dir).filter((d) => ID_RE.test(d))) {
+    try {
+      const t = getTask(id, env);
+      if (!t) continue; // a spawn can claim the directory before writing its record
+      const invalid: string[] = [];
+      if (!statuses.includes(t.status)) invalid.push('status');
+      for (const field of ['title', 'project', 'agent', 'cwd'] as const) if (typeof t[field] !== 'string') invalid.push(field);
+      for (const field of ['createdAt', 'updatedAt'] as const) {
+        if (typeof t[field] !== 'string' || !Number.isFinite(Date.parse(t[field]))) invalid.push(field);
+      }
+      for (const field of ['repo', 'worktree', 'branch', 'baseSha'] as const) if (t[field] !== null && typeof t[field] !== 'string') invalid.push(field);
+      if (!Number.isSafeInteger(t.runs) || t.runs < 0) invalid.push('runs');
+      if (!Array.isArray(t.followUps) || t.followUps.some((x) => typeof x !== 'string')) invalid.push('followUps');
+      if (typeof t.seen !== 'boolean') invalid.push('seen');
+      if (invalid.length) throw new Error(`Cannot read ${taskFile(id, env)}: invalid or missing fields: ${invalid.join(', ')}`);
+      tasks.push(t);
+    } catch (err) {
+      problems.push((err as Error).message);
+    }
+  }
+  tasks.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return { tasks, problems };
+}
+
+export function listTasks(env: NodeJS.ProcessEnv = process.env): Task[] {
+  const { tasks, problems } = taskSnapshot(env);
+  if (problems.length) throw new Error(`Task state is incomplete. Inspect mate status and restore the damaged task record(s) before continuing:\n${problems.join('\n')}`);
+  return tasks;
 }
 
 const STATUS_RE = /^[\s>*_`#-]*STATUS:?[\s*_`]*(done|blocked|question)\b[\s*_`]*(?:[-:–—]+)?[\s]*(.*?)[\s*_`]*$/gim;

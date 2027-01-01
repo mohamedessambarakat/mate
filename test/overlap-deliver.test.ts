@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { mutateTask } from '../src/tasks.ts';
 import { cli } from './helpers.ts';
-import { handoffBuild } from './overlap-fixture.ts';
+import { requestedReviewBuild as handoffBuild } from './overlap-fixture.ts';
 import { stages, timeline } from './stage-order.ts';
 
 const PASS = 'PASS - ran it';
